@@ -49,7 +49,7 @@ function onOpen() {
     .addItem('Test connection', 'testConnection')
     .addItem('Set up agent tabs (admin, once)', 'setupTabs')
     .addItem('Connect agent (admin, once)', 'connectAgent')
-    .addItem('Reset Template + Event Facts to defaults (admin)', 'resetTemplates')
+    .addItem('Reset Template, Event Facts + Read Me to defaults (admin)', 'resetTemplates')
     .addToUi();
 }
 
@@ -341,14 +341,19 @@ function setupTabs() {
 
   tab_(ss, TAB.log, ['Time', 'Job', 'Level', 'Message']);
   var rm = tab_(ss, TAB.readme, ['How to use the Wine Agent']);
-  if (rm.getLastRow() < 2) rm.getRange(2, 1, README.length, 1).setValues(README.map(function (l) { return [l]; }));
-  rm.setColumnWidth(1, 900);
+  if (rm.getLastRow() < 2) writeReadMe_(rm);
   toast_('Agent tabs ready. Fill in "' + TAB.senders + '" and the [[ ]] values on "' + TAB.facts + '".');
+}
+
+function writeReadMe_(rm) {
+  if (rm.getLastRow() > 1) rm.getRange(2, 1, rm.getLastRow() - 1, 1).clearContent();
+  rm.getRange(2, 1, README.length, 1).setValues(README.map(function (l) { return [l]; })).setWrap(true);
+  rm.setColumnWidth(1, 900);
 }
 
 function resetTemplates() {
   var ui = SpreadsheetApp.getUi();
-  if (ui.alert('Replace the Template and Event Facts tabs with the default wording? Your edits there will be lost.',
+  if (ui.alert('Replace the Template, Event Facts and Agent Read Me tabs with the default wording? Your edits there will be lost.',
     ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
   var ss = ss_();
   [[TAB.template, DEFAULT_TEMPLATES, 4], [TAB.facts, DEFAULT_FACTS, 3]].forEach(function (t) {
@@ -356,6 +361,7 @@ function resetTemplates() {
     if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).clearContent();
     sh.getRange(2, 1, t[1].length, t[2]).setValues(t[1]);
   });
+  writeReadMe_(ss.getSheetByName(TAB.readme));
   toast_('Template and Event Facts reset. Use "Redraft selected leads" to refresh existing drafts.');
 }
 
@@ -428,15 +434,18 @@ var DEFAULT_TEMPLATES = [
 ];
 
 var README = [
-  'WHAT IT DOES: researches possible wine sponsors (wineries, US importers, distributors, regional associations), finds the right contact and email, writes a short company background with sources, and drafts a tailored email. It NEVER sends anything.',
+  'Finds wine sponsors, their contacts and emails, and drafts a pitch for you. It never sends anything.',
   '',
-  '1. Go to "Agent Inputs". In a new row, type what to research (e.g. "Halter Ranch", "Croatian wine", "Willamette Valley", "Massachusetts wine distributors"), pick a Kind and your name as Officer, and tick Run?.',
-  '2. Menu: Wine Agent ▸ Run now. (First time only: Google asks you to allow the script. Click Allow.)',
-  '3. Wait 5–15 minutes. New rows appear on "Agent Leads"; progress and any errors appear on "Agent Log". Status (agent) on your input row says Done when finished.',
-  '4. Review each lead. Check the Sources links. Email Confidence: Published = seen on their website; Pattern-inferred = built from the company\'s email format (double-check); Generic inbox = info@-style address.',
-  '5. Set Outreach Owner (changing it changes who signs the draft: then Wine Agent ▸ Redraft selected leads) and Outreach Status. Copy the Draft Subject/Body into your own email, fill any [[double brackets]], and send it yourself.',
-  '6. When a lead is real, copy its first 10 columns (A–J) to the bottom of TRACKER: they line up column for column.',
+  'ONCE: add your name, role and email on the Senders tab.',
   '',
-  'Leads already anywhere in this tracker are skipped automatically. Contacts who declined in 2026 are marked "Officer decision" instead of drafted.',
-  'Edit the wording on "Template" and the event details on "Event Facts" at any time; use Redraft to refresh drafts.'
+  'USE IT:',
+  '1. Agent Inputs tab: type a winery, wine, region or company, pick a Kind, add your name, and tick Run?.',
+  '2. Menu Wine Agent ▸ Run now. The first time, click Allow (if Google warns you: Advanced ▸ Go to … ▸ Allow).',
+  '3. Wait 5–15 minutes. Leads appear on Agent Leads.',
+  '4. Check the Sources links, copy the draft into your own email, fill any [[brackets]], and send it yourself.',
+  '5. Set Outreach Status, then copy columns A–J to TRACKER.',
+  '',
+  'EMAIL CONFIDENCE: Published = on their website, safe to use · Pattern-inferred = double-check it · Generic inbox = ask them to forward it.',
+  '',
+  'PROBLEMS: no menu = reload the page · "waking up" = wait a minute and retry · error = send Alfred the Agent Log lines.'
 ];
