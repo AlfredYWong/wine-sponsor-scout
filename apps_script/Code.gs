@@ -4,7 +4,7 @@
  * Adds a "Wine Agent" menu to the tracker. Teammates only ever use the menu:
  *   Run now            – send ticked rows on "Agent Inputs" to the agent (on Maritime)
  *   Check results now  – pull finished leads into "Agent Leads" (also runs by itself every 5 min while a job is open)
- *   Redraft selected   – re-render the draft email for selected Agent Leads rows (e.g. after changing Assigned Officer)
+ *   Redraft selected   – re-render the draft email for selected Agent Leads rows (e.g. after changing Outreach Owner)
  * Admin only (once): "Set up agent tabs" and Script Properties MARITIME_KEY, AGENT_ID, APP_SECRET.
  *
  * The agent never sends email and this script never edits any tab except the agent's own tabs.
@@ -17,21 +17,26 @@ var TAB = {
 };
 var AGENT_TABS = Object.keys(TAB).map(function (k) { return TAB[k]; });
 var API = 'https://api.maritime.sh/api/agents/';
-var STATUS_LIST = ['Target Identified / Not Contacted', 'Initial Outreach Sent', 'In Conversation / Negotiating',
-  'Verbal / Soft Commitment', 'Confirmed / Sponsorship Arrived'];
-var CONTACT_TYPES = ['Vineyard', 'Distributor', 'Retailer', 'Other'];
+// Values used on the team's TRACKER tab
+var STATUS_LIST = ['No request sent', 'Sent request', 'Confirmed donation', 'Rejected request'];
+var ENTITY_TYPES = ['Winery', 'Importer', 'Distributor', 'Wholesaler', 'Association', 'Retail', 'Consultant', 'School', 'Other'];
+var ENTITY_TYPE_OF = { Vineyard: 'Winery', Importer: 'Importer', Distributor: 'Distributor', Association: 'Association',
+  Retailer: 'Retail', Other: 'Other' };
 var KINDS = ['Wine', 'Company', 'Region', 'Distributor search'];
 
 var INPUT_HEADERS = ['Run?', 'What to research (wine, producer, region or company)', 'Kind', 'Officer', 'Notes for the agent',
   'Status (agent)', 'Job', 'Last run'];
-// First 12 columns match the "2026-27 Longlist" (B:M) so a vetted row can be copied straight across.
-var LEAD_HEADERS = ['Assigned Officer', 'Status', 'Sponsor Name', 'Contact Type', 'First Name', 'Last Name', 'Contact Title',
-  'Email Address', 'Region', 'Primary Wine Type(s)', 'Target Event / Date', 'Notes',
-  'Email Confidence', 'Email Source', 'Org Type', 'Website', 'Company Background', 'Why This Target', 'Template',
-  'Personal Hook', 'Wine / Brand', 'Portfolio Suggestion', 'Draft Subject', 'Draft Body', 'Sources', 'Input Row', 'Run Date'];
-var LEAD_KEYS = ['officer', '', 'sponsor_name', 'contact_type', 'first_name', 'last_name', 'title', 'email', 'region',
-  'wine_types', '', 'notes', 'email_confidence', 'email_source', 'org_type', 'website', 'background', 'why',
-  'template_version', 'personal_hook', 'wine_or_brand', 'portfolio_suggestion', '', '', 'sources', 'input_row', 'run_date'];
+// First 10 columns match the team's TRACKER tab (A:J) so a vetted row can be copied straight across.
+var LEAD_HEADERS = ['Outreach Owner', 'Outreach Status', 'Region', 'Entity Name', 'Contact First Name', 'Contact Last Name',
+  'Entity Type', 'Relationship', 'Email', 'Notes',
+  'Contact Title', 'Email Confidence', 'Email Source', 'Website', 'Primary Wine Type(s)', 'Company Background',
+  'Why This Target', 'Template', 'Personal Hook', 'Wine / Brand', 'Portfolio Suggestion', 'Draft Subject', 'Draft Body',
+  'Sources', 'Input Row', 'Run Date'];
+var LEAD_KEYS = ['officer', '', 'region', 'sponsor_name', 'first_name', 'last_name', '', '', 'email', '',
+  'title', 'email_confidence', 'email_source', 'website', 'wine_types', 'background',
+  'why', 'template_version', 'personal_hook', 'wine_or_brand', 'portfolio_suggestion', '', '',
+  'sources', 'input_row', 'run_date'];
+function col_(h) { return LEAD_HEADERS.indexOf(h); }
 
 // ---------------------------------------------------------------- menu
 
@@ -143,7 +148,7 @@ function knownData_() {
       if (!name) continue;
       names[name] = 1;
       if (/rejected|declined/i.test(text)) declined[name] = 1;
-      else if (/donated|confirmed donation|soft commitment|verbal|sponsorship arrived/i.test(text)) warm[name] = 1;
+      else if (/donated|confirmed donation|soft commitment|verbal|sponsorship arrived|active buying partnership/i.test(text)) warm[name] = 1;
     }
   });
   return { names: Object.keys(names), emails: Object.keys(emails), warm: Object.keys(warm), declined: Object.keys(declined) };
@@ -219,7 +224,7 @@ function appendLeads_(sh, leads, ctx) {
   if (!leads || !leads.length) return 0;
   var existing = {};
   sh.getDataRange().getValues().slice(1).forEach(function (row) {
-    existing[(String(row[2]) + '|' + String(row[7])).toLowerCase()] = 1;
+    existing[(String(row[col_('Entity Name')]) + '|' + String(row[col_('Email')])).toLowerCase()] = 1;
   });
   var rows = [];
   leads.forEach(function (l) {
@@ -227,10 +232,13 @@ function appendLeads_(sh, leads, ctx) {
     if (existing[k]) return;
     existing[k] = 1;
     var row = LEAD_KEYS.map(function (key) { return key ? (l[key] === undefined || l[key] === null ? '' : l[key]) : ''; });
-    row[1] = STATUS_LIST[0];
-    row[10] = factValue_(ctx.facts, 'target_event') || '2027 C-f(x) – Mar 4, 2027';
+    row[col_('Outreach Status')] = STATUS_LIST[0];
+    row[col_('Entity Type')] = ENTITY_TYPE_OF[l.org_type] || 'Other';
+    row[col_('Relationship')] = l.template_version === 'C' ? 'Donated before (agent)' : 'New lead (agent research)';
+    row[col_('Notes')] = ['Agent ' + (l.run_date || ''), l.notes || '', l.template_version === 'Officer decision' ? 'Declined in 2026: officer to decide' : '']
+      .filter(String).join('; ');
     var d = renderDraft_(l, l.officer, ctx);
-    row[22] = d.subject; row[23] = d.body;
+    row[col_('Draft Subject')] = d.subject; row[col_('Draft Body')] = d.body;
     rows.push(row);
   });
   if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, LEAD_HEADERS.length).setValues(rows);
@@ -285,10 +293,10 @@ function redraftSelected() {
   if (last < first) return;
   var rows = sh.getRange(first, 1, last - first + 1, hdr.length).getValues();
   rows.forEach(function (row, i) {
-    var lead = { first_name: row[idx['First Name']], sponsor_name: row[idx['Sponsor Name']], region: row[idx['Region']],
+    var lead = { first_name: row[idx['Contact First Name']], sponsor_name: row[idx['Entity Name']], region: row[idx['Region']],
       template_version: row[idx['Template']], personal_hook: row[idx['Personal Hook']],
       wine_or_brand: row[idx['Wine / Brand']], portfolio_suggestion: row[idx['Portfolio Suggestion']] };
-    var d = renderDraft_(lead, row[idx['Assigned Officer']], ctx);
+    var d = renderDraft_(lead, row[idx['Outreach Owner']], ctx);
     sh.getRange(first + i, idx['Draft Subject'] + 1, 1, 2).setValues([[d.subject, d.body]]);
   });
   toast_('Redrafted ' + rows.length + ' row(s).');
@@ -316,9 +324,9 @@ function setupTabs() {
   leads.getRange('A2:A2000').setDataValidation(SpreadsheetApp.newDataValidation()
     .requireValueInRange(senders.getRange('A2:A30'), true).setAllowInvalid(true).build());
   leads.getRange('B2:B2000').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(STATUS_LIST, true).build());
-  leads.getRange('D2:D2000').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(CONTACT_TYPES, true).build());
-  leads.getRange('Q:Q').setWrap(true); leads.getRange('X:X').setWrap(true);
-  leads.setColumnWidth(17, 320); leads.setColumnWidth(24, 420);
+  leads.getRange('G2:G2000').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(ENTITY_TYPES, true).build());
+  leads.getRange('P:P').setWrap(true); leads.getRange('W:W').setWrap(true);
+  leads.setColumnWidth(16, 320); leads.setColumnWidth(23, 420);
 
   var tpl = tab_(ss, TAB.template, ['Version', 'Use for', 'Subject', 'Body (edit freely; {{placeholders}} are filled in)']);
   if (tpl.getLastRow() < 2) tpl.getRange(2, 1, DEFAULT_TEMPLATES.length, 4).setValues(DEFAULT_TEMPLATES);
@@ -412,8 +420,8 @@ var README = [
   '2. Menu: Wine Agent ▸ Run now. (First time only: Google asks you to allow the script. Click Allow.)',
   '3. Wait 5–15 minutes. New rows appear on "Agent Leads"; progress and any errors appear on "Agent Log". Status (agent) on your input row says Done when finished.',
   '4. Review each lead. Check the Sources links. Email Confidence: Published = seen on their website; Pattern-inferred = built from the company\'s email format (double-check); Generic inbox = info@-style address.',
-  '5. Set Assigned Officer (to change who signs the draft, then Wine Agent ▸ Redraft selected leads) and Status. Copy the Draft Subject/Body into your own email, fill any [[double brackets]], and send it yourself.',
-  '6. When a lead is real, copy its first 12 columns into the 2026-27 Longlist (they line up with columns B–M).',
+  '5. Set Outreach Owner (changing it changes who signs the draft: then Wine Agent ▸ Redraft selected leads) and Outreach Status. Copy the Draft Subject/Body into your own email, fill any [[double brackets]], and send it yourself.',
+  '6. When a lead is real, copy its first 10 columns (A–J) to the bottom of TRACKER: they line up column for column.',
   '',
   'Leads already anywhere in this tracker are skipped automatically. Contacts who declined in 2026 are marked "Officer decision" instead of drafted.',
   'Edit the wording on "Template" and the event details on "Event Facts" at any time; use Redraft to refresh drafts.'

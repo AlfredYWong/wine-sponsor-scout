@@ -53,6 +53,9 @@ const sheets = {
     ['', 'Assigned Officer', 'Status', 'Sponsor Name', 'Email Address'],
     ['', 'Alfred', 'Verbal / Soft Commitment', 'Verdant', 'Ron S <rs@verdant.example>'],
     ['', 'Alex', 'Target Identified / Not Contacted', 'Willamette Valley Vineyards', '']]),
+  'TRACKER': makeSheet('TRACKER', [
+    ['Outreach Owner', 'Outreach Status', 'Region', 'Entity Name', 'Contact First Name', 'Contact Last Name', 'Entity Type', 'Relationship', 'Email', 'Notes'],
+    ['Alex', 'No request sent', 'Any', 'Ideal Wine & Spirits', 'Andrew', 'Bender', 'Importer', 'Donated last year', 'ab@ideal.example', '']]),
   'Copy of Donation contact list': makeSheet('Copy of Donation contact list', [
     ['', '', '', ''],
     ['', 'Entity name', 'Relationship', 'Outreach status'],
@@ -76,9 +79,9 @@ sheets['Senders']._data.push(['Alfred', 'Alfred W', 'Alfred', 'Co-President', 'M
 
 // known data
 const k = ctx.knownData_();
-assert.strictEqual(JSON.stringify(k.names.sort()), JSON.stringify(['Croatia Premium Imports', "Stag's Leap", 'Verdant', 'Willamette Valley Vineyards']));
+assert.strictEqual(JSON.stringify(k.names.sort()), JSON.stringify(['Croatia Premium Imports', 'Ideal Wine & Spirits', "Stag's Leap", 'Verdant', 'Willamette Valley Vineyards']));
 assert.strictEqual(JSON.stringify(k.declined), JSON.stringify(["Stag's Leap"]));
-assert.strictEqual(JSON.stringify(k.warm.sort()), JSON.stringify(['Croatia Premium Imports', 'Verdant']));
+assert.strictEqual(JSON.stringify(k.warm.sort()), JSON.stringify(['Croatia Premium Imports', 'Ideal Wine & Spirits', 'Verdant']));
 assert(k.emails.includes('rs@verdant.example'));
 
 // run now
@@ -94,7 +97,7 @@ assert.strictEqual(sheets['Agent Inputs']._data[1][5], 'Queued');
 assert.strictEqual(ctx.triggers.length, 1);
 
 // results: page 1 (running), then epoch restart, then done
-const lead = { input_row: 2, officer: 'Alfred', sponsor_name: 'Halter Ranch', contact_type: 'Vineyard', first_name: 'Jane',
+const lead = { input_row: 2, officer: 'Alfred', sponsor_name: 'Halter Ranch', org_type: 'Vineyard', first_name: 'Jane',
   last_name: 'Doe', title: 'NE Sales', email: 'jane@halterranch.com', email_confidence: 'Published', template_version: 'A',
   personal_hook: 'Your Paso Syrah stood out.', wine_or_brand: 'Halter Ranch Syrah', region: 'Paso Robles', run_date: '2026-12-01' };
 replies.push({ ok: true, status: 'running', epoch: 0, leads: [lead], lead_cursor: 1, more: false, log: [{ t: '2026-12-01T00:00:00Z', level: 'info', msg: 'researching' }], log_cursor: 1, done_rows: [] });
@@ -121,7 +124,9 @@ assert(body.includes("I'd love to make this evening work hard for Halter Ranch."
 assert(body.includes('Alfred W | Co-President, MIT Sloan Wine Club'));
 assert(body.includes('[[confirm-by date]]'), 'open facts stay visible');
 assert(!/\{\{/.test(body), 'no raw placeholders left: ' + (body.match(/\{\{[^}]+\}\}/g) || []));
-assert.strictEqual(row[1], 'Target Identified / Not Contacted');
+assert.strictEqual(row[1], 'No request sent');
+assert.strictEqual(row[H.indexOf('Entity Name')], 'Halter Ranch'); assert.strictEqual(row[H.indexOf('Email')], 'jane@halterranch.com');
+assert.strictEqual(row[H.indexOf('Entity Type')], 'Winery'); assert.strictEqual(row[H.indexOf('Outreach Owner')], 'Alfred');
 // connect agent via pasted code
 ctx.SpreadsheetApp.getUi = () => ({ alert: m => ctx._alerts.push(m), prompt: () => ({ getSelectedButton: () => 'OK', getResponseText: () => ' agent-2|mk_abc|sec9 ' }),
   Button: { OK: 'OK' }, ButtonSet: { OK_CANCEL: 1 } });
