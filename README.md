@@ -66,3 +66,7 @@ Add `--known my_contacts.csv` to skip organisations you already have.
 | `Dockerfile` | plain Python 3.12 + tini; listens on `$PORT` |
 
 No secrets or contact data ever go in this repo.
+
+## License
+
+MIT (see [LICENSE](LICENSE)). Fork it and build your own.
