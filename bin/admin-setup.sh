@@ -24,7 +24,7 @@ echo "✓ keys stored on Maritime (encrypted)"
 maritime restart "$AGENT" --json >/dev/null
 echo "✓ agent restarting"
 
-MK=$(maritime keys create --name "wine-sheet-$(date +%Y%m%d)" --json | python3 -c 'import sys,re;m=re.search(r"mk_[A-Za-z0-9_\-]+",sys.stdin.read());print(m.group(0) if m else "")')
+MK=$(maritime keys create --name "wine-sheet-$(date +%Y%m%d)" --scopes manage --json | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["raw_key"])')
 if [ -z "$MK" ]; then echo "Could not create the Sheet key. Run: maritime keys create --name wine-sheet"; exit 1; fi
 echo "✓ Sheet key created"
 
