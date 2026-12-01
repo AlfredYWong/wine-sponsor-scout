@@ -34,7 +34,7 @@ function load(sheets, fetchImpl) {
   const triggers = [];
   const ctx = {
     SpreadsheetApp: { getActive: () => ss, getUi: () => ({ alert: m => { ctx._alerts.push(m); }, createMenu: () => ({ addItem() { return this; }, addSeparator() { return this; }, addToUi() {} }) }), newDataValidation: () => dv },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, setProperties: o => Object.assign(props, o) }) },
     UrlFetchApp: { fetch: fetchImpl },
     ScriptApp: { getProjectTriggers: () => triggers, deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1),
       newTrigger: h => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => h }) }) }) }) },
@@ -122,4 +122,11 @@ assert(body.includes('Alfred W | Co-President, MIT Sloan Wine Club'));
 assert(body.includes('[[confirm-by date]]'), 'open facts stay visible');
 assert(!/\{\{/.test(body), 'no raw placeholders left: ' + (body.match(/\{\{[^}]+\}\}/g) || []));
 assert.strictEqual(row[1], 'Target Identified / Not Contacted');
+// connect agent via pasted code
+ctx.SpreadsheetApp.getUi = () => ({ alert: m => ctx._alerts.push(m), prompt: () => ({ getSelectedButton: () => 'OK', getResponseText: () => ' agent-2|mk_abc|sec9 ' }),
+  Button: { OK: 'OK' }, ButtonSet: { OK_CANCEL: 1 } });
+replies.push({ ok: true, models: ['parley'], parley_spend_usd: 0, parley_cap_usd: 8 });
+ctx.connectAgent();
+assert.strictEqual(ctx.props.AGENT_ID, 'agent-2'); assert.strictEqual(ctx.props.MARITIME_KEY, 'mk_abc'); assert.strictEqual(ctx.props.APP_SECRET, 'sec9');
+assert(/Connected/.test(ctx._alerts.pop()));
 console.log('apps script harness: all checks passed');

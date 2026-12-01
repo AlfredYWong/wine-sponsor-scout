@@ -43,6 +43,7 @@ function onOpen() {
     .addSeparator()
     .addItem('Test connection', 'testConnection')
     .addItem('Set up agent tabs (admin, once)', 'setupTabs')
+    .addItem('Connect agent (admin, once)', 'connectAgent')
     .addToUi();
 }
 
@@ -71,6 +72,17 @@ function callAgent_(cmd) {
   var reply = JSON.parse(outer.response);
   if (!reply.ok) throw new Error('Agent: ' + reply.error);
   return reply;
+}
+
+// Admin pastes the one-line connection code printed by bin/admin-setup.sh: AGENT_ID|MARITIME_KEY|APP_SECRET
+function connectAgent() {
+  var ui = SpreadsheetApp.getUi();
+  var r = ui.prompt('Connect the Wine Agent', 'Paste the connection code (it is on your clipboard after running admin-setup.sh):', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  var parts = String(r.getResponseText()).trim().split('|');
+  if (parts.length !== 3 || parts[1].indexOf('mk_') !== 0) return ui.alert('That does not look like a connection code (expected three parts separated by |).');
+  props_().setProperties({ AGENT_ID: parts[0], MARITIME_KEY: parts[1], APP_SECRET: parts[2] });
+  testConnection();
 }
 
 function testConnection() {
