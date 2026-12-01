@@ -3,7 +3,7 @@
 #   bash bin/set-model-key.sh            -> Parley
 #   bash bin/set-model-key.sh openrouter -> OpenRouter
 set -euo pipefail
-AGENT="${AGENT:-wine-scout-spike}"
+AGENT="${AGENT:?Set AGENT to your Maritime agent name first, e.g.  AGENT=my-wine-agent bash $0}"
 case "${1:-parley}" in
   parley) VAR=PARLEY_API_KEY; LABEL="MIT Parley" ;;
   openrouter) VAR=OPENROUTER_API_KEY; LABEL="OpenRouter" ;;

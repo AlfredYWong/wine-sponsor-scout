@@ -74,10 +74,14 @@ class Researcher:
                   "Exclude marketplaces (Wine-Searcher, Vivino, Total Wine), news sites and social media. "
                   f"At most {config.MAX_ORGS_PER_INPUT} organisations, best first.")
         user = f"{EVENT_CONTEXT}\n\nResearch request ({kind}): {q}\nNotes: {inp.get('notes','')}\n\nSearch results:\n{listing}"
-        text, model = self.llm.chat("extract", system, user, max_tokens=1200)
+        text, model = self.llm.chat("extract", system, user, max_tokens=2500)
         data = last_json(text) or {}
+        suggested = (data.get("orgs") if isinstance(data, dict) else data) or []
+        self.log("info", f"'{q}': {len(results)} search results; {model} suggested {len(suggested)} organisation(s)")
+        if not suggested:
+            self.log("warn", f"'{q}': model reply had no usable list (first 300 chars): {text[:300]!r}")
         orgs = []
-        for o in (data.get("orgs") if isinstance(data, dict) else data) or []:
+        for o in suggested:
             if not isinstance(o, dict) or not o.get("name") or not o.get("website"):
                 continue
             dom = domain_of(o["website"])

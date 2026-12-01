@@ -57,7 +57,7 @@ class Pipeline(unittest.TestCase):
 
     @mock.patch("scout.pipeline.has_mx", return_value=True)
     def test_leads(self, _):
-        leads = list(self.r.run_input({"row": 3, "query": "Paso Robles", "kind": "Region", "officer": "Alfred"},
+        leads = list(self.r.run_input({"row": 3, "query": "Paso Robles", "kind": "Region", "officer": "Sam"},
                                       self.known, warm={"halter ranch"}, declined=set()))
         self.assertEqual([l["first_name"] for l in leads], ["Jane", "Bob"])          # Northeast first; Zed dropped
         jane, bob = leads
@@ -76,6 +76,25 @@ class Pipeline(unittest.TestCase):
         leads = list(self.r.run_input({"row": 4, "query": "Paso Robles", "kind": "Region"}, self.known, set(), set()))
         self.assertEqual(leads, [])
         self.assertTrue(any("already in the tracker" in m for _, m in self.logs))
+
+
+class EmptyLLM(FakeLLM):
+    def chat(self, role, system, user, max_tokens=0):
+        return "I could not find any.", "fake"
+
+
+class Discover(unittest.TestCase):
+    def test_empty_model_reply_is_logged(self):
+        logs = []
+        r = Researcher(EmptyLLM(), FakeWeb(), lambda lvl, m: logs.append((lvl, m)))
+        self.assertEqual(r.discover({"query": "Willamette Valley", "kind": "Region"}), [])
+        self.assertTrue(any(lvl == "warn" and "no usable list" in m and "could not find" in m for lvl, m in logs))
+
+
+class Secret(unittest.TestCase):
+    def test_require_secret_refuses_without_one(self):
+        with mock.patch.object(config, "REQUIRE_SECRET", True), mock.patch.object(config, "APP_SECRET", ""):
+            self.assertIn("misconfigured", server.handle({"cmd": "ping"})["error"])
 
 
 class FailingLLM(FakeLLM):

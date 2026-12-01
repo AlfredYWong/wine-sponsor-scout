@@ -5,7 +5,8 @@
  *   Run now            – send ticked rows on "Agent Inputs" to the agent (on Maritime)
  *   Check results now  – pull finished leads into "Agent Leads" (also runs by itself every 5 min while a job is open)
  *   Redraft selected   – re-render the draft email for selected Agent Leads rows (e.g. after changing Outreach Owner)
- * Admin only (once): "Set up agent tabs" and Script Properties MARITIME_KEY, AGENT_ID, APP_SECRET.
+ * Admin only (once): "Set up agent tabs" and "Connect agent" (stores MARITIME_KEY + AGENT_ID + APP_SECRET for a Maritime
+ *   host, or AGENT_URL + APP_SECRET for any other host such as Render, Fly.io or a VM). See SETUP.md.
  *
  * The agent never sends email and this script never edits any tab except the agent's own tabs.
  * No personal data lives in this file: officers' details go on the Senders tab.
@@ -61,14 +62,14 @@ function toast_(msg) { ss_().toast(msg, 'Wine Agent', 8); }
 
 function callAgent_(cmd) {
   var p = props_();
+  var url = p.getProperty('AGENT_URL');                       // any host: POST straight to the app
   var key = p.getProperty('MARITIME_KEY'), agent = p.getProperty('AGENT_ID');
-  if (!key || !agent) throw new Error('Admin setup missing: set MARITIME_KEY and AGENT_ID in Project Settings ▸ Script Properties.');
+  if (!url && !(key && agent)) throw new Error('Admin setup missing: run Wine Agent ▸ Connect agent (see SETUP.md).');
   cmd.secret = p.getProperty('APP_SECRET') || '';
-  var res = UrlFetchApp.fetch(API + agent + '/chat', {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    headers: { Authorization: 'Bearer ' + key },
-    payload: JSON.stringify({ message: JSON.stringify(cmd) })
-  });
+  var opts = { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    payload: JSON.stringify({ message: JSON.stringify(cmd) }) };
+  if (!url) opts.headers = { Authorization: 'Bearer ' + key };
+  var res = UrlFetchApp.fetch(url || API + agent + '/chat', opts);
   var code = res.getResponseCode(), body = res.getContentText();
   if (code >= 300) throw new Error('Maritime returned HTTP ' + code + ': ' + body.slice(0, 200));
   var outer = JSON.parse(body);
@@ -80,14 +81,23 @@ function callAgent_(cmd) {
   return reply;
 }
 
-// Admin pastes the one-line connection code printed by bin/admin-setup.sh: AGENT_ID|MARITIME_KEY|APP_SECRET
+// Admin pastes a one-line connection code:
+//   Maritime host:  AGENT_ID|MARITIME_KEY|APP_SECRET   (bin/admin-setup.sh puts it on the clipboard)
+//   any other host: https://your-app.example.com|APP_SECRET
 function connectAgent() {
   var ui = SpreadsheetApp.getUi();
-  var r = ui.prompt('Connect the Wine Agent', 'Paste the connection code (it is on your clipboard after running admin-setup.sh):', ui.ButtonSet.OK_CANCEL);
+  var r = ui.prompt('Connect the Wine Agent', 'Paste the connection code (see SETUP.md):', ui.ButtonSet.OK_CANCEL);
   if (r.getSelectedButton() !== ui.Button.OK) return;
   var parts = String(r.getResponseText()).trim().split('|');
-  if (parts.length !== 3 || parts[1].indexOf('mk_') !== 0) return ui.alert('That does not look like a connection code (expected three parts separated by |).');
-  props_().setProperties({ AGENT_ID: parts[0], MARITIME_KEY: parts[1], APP_SECRET: parts[2] });
+  if (parts.length === 2 && /^https:\/\//.test(parts[0]) && parts[1].length >= 16) {
+    props_().setProperties({ AGENT_URL: parts[0], APP_SECRET: parts[1] });
+    props_().deleteProperty('MARITIME_KEY'); props_().deleteProperty('AGENT_ID');
+  } else if (parts.length === 3 && parts[1].indexOf('mk_') === 0) {
+    props_().setProperties({ AGENT_ID: parts[0], MARITIME_KEY: parts[1], APP_SECRET: parts[2] });
+    props_().deleteProperty('AGENT_URL');
+  } else {
+    return ui.alert('That does not look like a connection code. Expected AGENT_ID|mk_…|SECRET (Maritime) or https://…|SECRET (other hosts).');
+  }
   testConnection();
 }
 
@@ -474,5 +484,5 @@ var README = [
   '',
   'EMAIL CONFIDENCE: Published = on their website, safe to use · Pattern-inferred = built from the company\'s email format, double-check it.',
   '',
-  'PROBLEMS: no menu = reload the page · "waking up" = wait a minute and retry · error = send Alfred the Agent Log lines.'
+  'PROBLEMS: no menu = reload the page · "waking up" = wait a minute and retry · error = send your Wine Agent admin the Agent Log lines.'
 ];

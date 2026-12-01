@@ -4,7 +4,7 @@
 # Keys are typed into hidden prompts and go straight to Maritime's encrypted env vars.
 # Nothing is printed or saved to disk. The Sheet connection code is put on your clipboard.
 set -euo pipefail
-AGENT="${AGENT:-wine-scout-spike}"
+AGENT="${AGENT:?Set AGENT to your Maritime agent name first, e.g.  AGENT=my-wine-agent bash $0}"
 
 AGENT_ID=$(maritime status "$AGENT" --json | python3 -c 'import sys,json;d=json.load(sys.stdin);d=d.get("results",d.get("data",d)) if isinstance(d,dict) else d;print(d["id"])')
 echo "Agent: $AGENT ($AGENT_ID)"

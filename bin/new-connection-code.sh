@@ -2,7 +2,7 @@
 # Make a fresh Sheet connection code (new shared secret + new Sheet key) and put it on the clipboard.
 # Prints nothing secret. Use when the code was lost or needs rotating; then revoke the old key.
 set -euo pipefail
-AGENT="${AGENT:-wine-scout-spike}"
+AGENT="${AGENT:?Set AGENT to your Maritime agent name first, e.g.  AGENT=my-wine-agent bash $0}"
 AGENT_ID=$(maritime status "$AGENT" --json | python3 -c 'import sys,json;d=json.load(sys.stdin);d=d.get("results",d.get("data",d)) if isinstance(d,dict) else d;print(d["id"])')
 SECRET=$(openssl rand -hex 16)
 maritime env set "$AGENT" "APP_SECRET=$SECRET" --json >/dev/null

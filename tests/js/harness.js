@@ -34,7 +34,7 @@ function load(sheets, fetchImpl) {
   const triggers = [];
   const ctx = {
     SpreadsheetApp: { getActive: () => ss, getUi: () => ({ alert: m => { ctx._alerts.push(m); }, createMenu: () => ({ addItem() { return this; }, addSeparator() { return this; }, addToUi() {} }) }), newDataValidation: () => dv },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, setProperties: o => Object.assign(props, o) }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, setProperties: o => Object.assign(props, o), deleteProperty: k => { delete props[k]; } }) },
     UrlFetchApp: { fetch: fetchImpl },
     ScriptApp: { getProjectTriggers: () => triggers, deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1),
       newTrigger: h => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => h }) }) }) }) },
@@ -51,7 +51,7 @@ function load(sheets, fetchImpl) {
 const sheets = {
   '2026-27 Longlist': makeSheet('2026-27 Longlist', [
     ['', 'Assigned Officer', 'Status', 'Sponsor Name', 'Email Address'],
-    ['', 'Alfred', 'Verbal / Soft Commitment', 'Verdant', 'Ron S <rs@verdant.example>'],
+    ['', 'Sam', 'Verbal / Soft Commitment', 'Verdant', 'Ron S <rs@verdant.example>'],
     ['', 'Alex', 'Target Identified / Not Contacted', 'Willamette Valley Vineyards', '']]),
   'TRACKER': makeSheet('TRACKER', [
     ['Outreach Owner', 'Outreach Status', 'Region', 'Entity Name', 'Contact First Name', 'Contact Last Name', 'Entity Type', 'Relationship', 'Email', 'Notes'],
@@ -65,7 +65,7 @@ const sheets = {
 let calls = [];
 const replies = [];
 const ctx = load(sheets, (url, opt) => {
-  const msg = JSON.parse(JSON.parse(opt.payload).message); calls.push({ url, msg, auth: opt.headers.Authorization });
+  const msg = JSON.parse(JSON.parse(opt.payload).message); calls.push({ url, msg, auth: opt.headers && opt.headers.Authorization });
   const r = replies.shift();
   return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ response: JSON.stringify(r) }) };
 });
@@ -76,7 +76,7 @@ ctx.setupTabs();
 for (const t of ['Agent Inputs', 'Agent Leads', 'Template', 'Event Facts', 'Senders', 'Agent Log', 'Agent Read Me']) assert(sheets[t], 'missing tab ' + t);
 assert.strictEqual(sheets['Template']._data.length, 6);
 assert.strictEqual(sheets['Event Facts']._data.length, 8);
-sheets['Senders']._data.push(['Alfred', 'Alfred W', 'Alfred', 'Co-President', 'MBA Candidate', 'a@x.edu', '']);
+sheets['Senders']._data.push(['Sam', 'Sam Officer', 'Sam', 'Co-President', 'MBA Candidate', 'a@x.edu', '']);
 
 // known data
 const k = ctx.knownData_();
@@ -86,7 +86,7 @@ assert.strictEqual(JSON.stringify(k.warm.sort()), JSON.stringify(['Croatia Premi
 assert(k.emails.includes('rs@verdant.example'));
 
 // run now
-sheets['Agent Inputs']._data.push([true, 'Paso Robles', 'Region', 'Alfred', '', '', '', '']);
+sheets['Agent Inputs']._data.push([true, 'Paso Robles', 'Region', 'Sam', '', '', '', '']);
 sheets['Agent Inputs']._data.push([false, 'Not ticked', 'Wine', '', '', '', '', '']);
 replies.push({ ok: true, job_id: 'job1' });
 ctx.runNow();
@@ -98,7 +98,7 @@ assert.strictEqual(sheets['Agent Inputs']._data[1][5], 'Queued');
 assert.strictEqual(ctx.triggers.length, 1);
 
 // results: page 1 (running), then epoch restart, then done
-const lead = { input_row: 2, officer: 'Alfred', sponsor_name: 'Halter Ranch', org_type: 'Vineyard', first_name: 'Jane',
+const lead = { input_row: 2, officer: 'Sam', sponsor_name: 'Halter Ranch', org_type: 'Vineyard', first_name: 'Jane',
   last_name: 'Doe', title: 'NE Sales', email: 'jane@halterranch.com', email_confidence: 'Published', template_version: 'A',
   personal_hook: 'Your Paso Syrah stood out.', wine_or_brand: 'Halter Ranch Syrah', region: 'Paso Robles', run_date: '2026-12-01' };
 replies.push({ ok: true, status: 'running', epoch: 0, leads: [lead], lead_cursor: 1, more: false, log: [{ t: '2026-12-01T00:00:00Z', level: 'info', msg: 'researching' }], log_cursor: 1, done_rows: [] });
@@ -122,7 +122,7 @@ assert(body.startsWith('Hi Jane,'));
 assert(body.includes("I'm Co-President of the MIT Sloan Wine Club"));
 assert(body.includes('Your Paso Syrah stood out.'));
 assert(body.includes('a real showcase for Halter Ranch'));
-assert(body.includes('Alfred W | Co-President, MIT Sloan Wine Club'));
+assert(body.includes('Sam Officer | Co-President, MIT Sloan Wine Club'));
 assert(!/confirm|deliver/i.test(body), 'no timeline/logistics in the pitch');
 assert(body.includes('set up a quick call in the next week'));
 // an officer with no Senders row gets readable placeholders, and no stray phone placeholder
@@ -132,7 +132,7 @@ assert(!/sender_phone_line|\[\[sender_/.test(d2.body), d2.body.slice(-200));
 assert(!/\{\{/.test(body), 'no raw placeholders left: ' + (body.match(/\{\{[^}]+\}\}/g) || []));
 assert.strictEqual(row[1], 'No request sent');
 assert.strictEqual(row[H.indexOf('Entity Name')], 'Halter Ranch'); assert.strictEqual(row[H.indexOf('Email')], 'jane@halterranch.com');
-assert.strictEqual(row[H.indexOf('Entity Type')], 'Winery'); assert.strictEqual(row[H.indexOf('Outreach Owner')], 'Alfred');
+assert.strictEqual(row[H.indexOf('Entity Type')], 'Winery'); assert.strictEqual(row[H.indexOf('Outreach Owner')], 'Sam');
 // connect agent via pasted code
 ctx.SpreadsheetApp.getUi = () => ({ alert: m => ctx._alerts.push(m), prompt: () => ({ getSelectedButton: () => 'OK', getResponseText: () => ' agent-2|mk_abc|sec9 ' }),
   Button: { OK: 'OK' }, ButtonSet: { OK_CANCEL: 1 } });
@@ -146,4 +146,13 @@ assert(rmText.includes('--- A: Winery, importer or distributor (cold) ---'));
 assert(rmText.includes('Hi [[Recipient first name]],') && rmText.includes('[[Your full name]] | [[Your role]], MIT Sloan Wine Club'));
 assert(rmText.includes('Thursday, March 4, 2027') && rmText.includes('--- C:') && rmText.includes('--- D:'));
 assert(!/\{\{/.test(rmText), 'raw placeholder in read me');
+// connect to a non-Maritime host by URL: no Authorization header, secret in body
+ctx.SpreadsheetApp.getUi = () => ({ alert: m => ctx._alerts.push(m), prompt: () => ({ getSelectedButton: () => 'OK', getResponseText: () => 'https://wine.example.com/chat|0123456789abcdef0123' }),
+  Button: { OK: 'OK' }, ButtonSet: { OK_CANCEL: 1 } });
+replies.push({ ok: true, models: ['openrouter'], parley_spend_usd: 0, parley_cap_usd: 8, model_check: { openrouter: 'ok' } });
+calls = [];
+ctx.connectAgent();
+assert.strictEqual(calls[0].url, 'https://wine.example.com/chat'); assert.strictEqual(calls[0].auth, undefined);
+assert.strictEqual(calls[0].msg.secret, '0123456789abcdef0123'); assert.strictEqual(ctx.props.AGENT_ID, undefined);
+assert(/Connected and working/.test(ctx._alerts.pop()));
 console.log('apps script harness: all checks passed');

@@ -3,3 +3,6 @@
 .maritime/
 __pycache__/
 .venv/
+STATUS*.md
+data/
+leads*.csv

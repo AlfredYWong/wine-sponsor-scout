@@ -96,6 +96,8 @@ def worker():
 
 
 def handle(cmd):
+    if config.REQUIRE_SECRET and len(config.APP_SECRET) < 16:
+        return {"ok": False, "error": "server misconfigured: REQUIRE_SECRET is on but APP_SECRET is missing or short"}
     if config.APP_SECRET and cmd.get("secret") != config.APP_SECRET:
         return {"ok": False, "error": "bad secret"}
     c = cmd.get("cmd")
