@@ -17,12 +17,14 @@ CONTACT_TYPE = {"Vineyard": "Vineyard", "Importer": "Distributor", "Distributor"
                 "Retailer": "Retailer", "Association": "Other", "Other": "Other"}
 STOP = r"\b(the|winery|wines?|vineyards?|estates?|cellars?|inc|llc|ltd|co|company|imports?|importers?|selections|group|family|and)\b"
 
+# Officers search by region, varietal or theme; results are producers, importers and distributors.
 SEARCHES = {
-    "Company": ["{q} official website", "{q} wine US importer", "{q} wine Massachusetts distributor"],
-    "Wine": ["{q}", "{q} wine producer", "{q} US importer"],
-    "Region": ["{q} wine trade association", "{q} wines official promotion board USA", "{q} wine importer Boston"],
-    "Distributor search": ["{q}", "{q} wine distributor portfolio", "{q} wholesale wine Massachusetts"],
+    "Region": ["{q} wineries", "{q} wine producers estate", "{q} wine US importer", "{q} wine distributor Massachusetts",
+               "{q} wine association member wineries"],
+    "Varietal": ["{q} producers winery", "best {q} wineries", "{q} wine US importer", "{q} wine distributor Massachusetts New England"],
+    "Theme": ["{q} winery", "{q} wine producers", "{q} wine importer USA", "{q} wine distributor Boston"],
 }
+LEAD_TYPES = ("Vineyard", "Importer", "Distributor")
 
 EVENT_CONTEXT = ("The MIT Sloan Wine Club is seeking donated wine for its annual tasting on Thursday March 4, 2027 "
                  "(about 300 MIT students, MIT campus, Cambridge MA). Useful sponsors: wineries, US importers, "
@@ -51,22 +53,25 @@ class Researcher:
 
     # ---------- step 1: which organisations ----------
     def discover(self, inp):
-        kind = inp.get("kind") or "Wine"
+        kind = inp.get("kind") if inp.get("kind") in SEARCHES else "Region"
         q = inp["query"].strip()
         results = []
-        for pattern in SEARCHES.get(kind, SEARCHES["Wine"]):
-            results += self.web.search(pattern.format(q=q), n=8)
+        for pattern in SEARCHES[kind]:
+            results += self.web.search(pattern.format(q=q), n=10)
         if not results:
             self.log("warn", f"'{q}': web search returned nothing")
             return []
         seen_domains = {domain_of(r["url"]) for r in results}
-        listing = "\n".join(f"- {r['title']} | {r['url']} | {r['snippet'][:220]}" for r in results[:30])
+        listing = "\n".join(f"- {r['title']} | {r['url']} | {r['snippet'][:220]}" for r in results[:45])
         system = ("You pick sponsor targets for a student wine club. Use ONLY the search results given. "
                   "Return JSON: {\"orgs\": [{\"name\":..., \"type\": one of " + str(ORG_TYPES) + ", "
                   "\"website\": the organisation's own site URL copied from the results, \"why\": one sentence, "
-                  "\"region\":..., \"wine_types\":...}]}. Prefer organisations that can supply wine in the US, "
-                  "especially in Massachusetts/New England. Exclude retailers' product listings, review sites, "
-                  "marketplaces (Wine-Searcher, Vivino, Total Wine), news sites and social media. "
+                  "\"region\":..., \"wine_types\":...}]}. Return ONLY wine producers (type Vineyard), US importers "
+                  "(Importer) and distributors/wholesalers (Distributor) that make or carry wine matching the request. "
+                  "Use association member lists, articles and guides only to discover those organisations; never return "
+                  "the association, publication, retailer or directory itself. Prefer organisations that can supply wine in "
+                  "the US, especially in Massachusetts/New England, and mix producers with importers/distributors. "
+                  "Exclude marketplaces (Wine-Searcher, Vivino, Total Wine), news sites and social media. "
                   f"At most {config.MAX_ORGS_PER_INPUT} organisations, best first.")
         user = f"{EVENT_CONTEXT}\n\nResearch request ({kind}): {q}\nNotes: {inp.get('notes','')}\n\nSearch results:\n{listing}"
         text, model = self.llm.chat("extract", system, user, max_tokens=1200)
@@ -81,6 +86,9 @@ class Researcher:
                 continue
             o["domain"] = dom
             o["type"] = o.get("type") if o.get("type") in ORG_TYPES else "Other"
+            if o["type"] not in LEAD_TYPES:
+                self.log("info", f"dropped {o['name']}: {o['type'].lower()}, not a producer or distributor")
+                continue
             orgs.append(o)
         return orgs[: config.MAX_ORGS_PER_INPUT]
 
@@ -194,15 +202,12 @@ class Researcher:
     # ---------- one input row ----------
     def run_input(self, inp, known, warm, declined):
         q = inp["query"]
-        self.log("info", f"researching '{q}' ({inp.get('kind') or 'Wine'})")
+        self.log("info", f"researching '{q}' ({inp.get('kind') or 'Region'})")
         orgs = self.discover(inp)
         self.log("info", f"'{q}': {len(orgs)} organisation(s): " + ", ".join(o["name"] for o in orgs))
-        named = norm_name(q)
         for org in orgs:
             nn = norm_name(org["name"])
-            in_tracker = nn in known["names"] or org["domain"] in known["domains"]
-            explicitly_asked = bool(named) and (named in nn or nn in named)
-            if in_tracker and not explicitly_asked:
+            if nn in known["names"] or org["domain"] in known["domains"]:
                 self.log("info", f"skipped {org['name']}: already in the tracker")
                 continue
             pages = self.read_site(org)
@@ -210,21 +215,19 @@ class Researcher:
                 self.log("warn", f"skipped {org['name']}: site {org['domain']} could not be read")
                 continue
             facts, contacts, region, wine_types = self.extract(org, pages)
-            generic, generic_src, _ = self.resolve_emails(org, contacts, pages)
-            contacts = [c for c in contacts if c["email"] and c["email"] not in known["emails"]]
+            self.resolve_emails(org, contacts, pages)
+            # only named people with an address we can stand behind
+            contacts = [c for c in contacts if c["first_name"] and c["last_name"]
+                        and c["email_confidence"] in ("Published", "Pattern-inferred")
+                        and c["email"] not in known["emails"]]
             if not contacts:
-                if not generic:
-                    self.log("info", f"skipped {org['name']}: no contact route found")
-                    continue
-                contacts = [{"first_name": "", "last_name": "", "title": "", "email": generic,
-                             "email_confidence": "Generic inbox", "email_source": generic_src, "url": generic_src}]
+                self.log("info", f"skipped {org['name']}: no named person with a usable email")
+                continue
             h = self.hook(inp, org, facts)
             if nn in declined:
                 version = "Officer decision"
             elif nn in warm:
                 version = "C"
-            elif org["type"] == "Association":
-                version = "B"
             else:
                 version = "A"
             background = " ".join(f"{f['fact']} [{i+1}]" for i, f in enumerate(facts))
@@ -241,7 +244,7 @@ class Researcher:
                     "wine_or_brand": h.get("wine_or_brand") or org["name"],
                     "portfolio_suggestion": h.get("portfolio_suggestion", ""),
                     "sources": "\n".join(sources + ([f"contact: {c['url']}"] if c.get("url") else [])),
-                    "notes": "Already in tracker (requested explicitly)" if in_tracker else "",
+                    "notes": "",
                     "run_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
                 }
                 known["emails"].add(c["email"])

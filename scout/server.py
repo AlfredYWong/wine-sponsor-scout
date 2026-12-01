@@ -66,17 +66,19 @@ def run_job(job_id, llm=None, web=None):
         declined = {norm_name(n) for n in spec.get("declined", [])}
         r = Researcher(llm, web, log)
         for inp in spec.get("inputs", []):
-            n = 0
+            n, err = 0, ""
             try:
                 for lead in r.run_input(inp, known, warm, declined):
                     with _lock:
                         job["leads"].append(lead); save(job)
                     n += 1
             except Exception as e:
-                log("error", f"'{inp.get('query')}' failed: {type(e).__name__}: {e}")
+                err = f"{type(e).__name__}: {e}"
+                log("error", f"'{inp.get('query')}' failed: {err}")
             with _lock:
-                job["done_rows"].append({"row": inp.get("row"), "leads": n}); save(job)
-            log("info", f"'{inp.get('query')}' done: {n} lead(s)")
+                job["done_rows"].append({"row": inp.get("row"), "leads": n, "error": err[:200]}); save(job)
+            if not err:
+                log("info", f"'{inp.get('query')}' done: {n} lead(s)")
         job["status"] = "done"
     except Exception as e:
         job["status"] = "error"
@@ -98,8 +100,12 @@ def handle(cmd):
         return {"ok": False, "error": "bad secret"}
     c = cmd.get("cmd")
     if c == "ping":
-        return {"ok": True, "models": LLM().available(), "parley_spend_usd": round(LLM().spend.total(), 4),
-                "parley_cap_usd": config.PARLEY_CAP_USD}
+        llm = LLM()
+        out = {"ok": True, "models": llm.available(), "parley_spend_usd": round(llm.spend.total(), 4),
+               "parley_cap_usd": config.PARLEY_CAP_USD}
+        if cmd.get("check"):
+            out["model_check"] = llm.check()
+        return out
     if c == "run":
         spec = cmd.get("job") or {}
         if not spec.get("inputs"):

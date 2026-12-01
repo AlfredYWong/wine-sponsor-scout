@@ -74,7 +74,7 @@ ctx.props.MARITIME_KEY = 'mk_test'; ctx.props.AGENT_ID = 'agent-1'; ctx.props.AP
 // setup
 ctx.setupTabs();
 for (const t of ['Agent Inputs', 'Agent Leads', 'Template', 'Event Facts', 'Senders', 'Agent Log', 'Agent Read Me']) assert(sheets[t], 'missing tab ' + t);
-assert.strictEqual(sheets['Template']._data.length, 7);
+assert.strictEqual(sheets['Template']._data.length, 6);
 assert.strictEqual(sheets['Event Facts']._data.length, 8);
 sheets['Senders']._data.push(['Alfred', 'Alfred W', 'Alfred', 'Co-President', 'MBA Candidate', 'a@x.edu', '']);
 
@@ -86,14 +86,14 @@ assert.strictEqual(JSON.stringify(k.warm.sort()), JSON.stringify(['Croatia Premi
 assert(k.emails.includes('rs@verdant.example'));
 
 // run now
-sheets['Agent Inputs']._data.push([true, 'Halter Ranch', 'Company', 'Alfred', '', '', '', '']);
+sheets['Agent Inputs']._data.push([true, 'Paso Robles', 'Region', 'Alfred', '', '', '', '']);
 sheets['Agent Inputs']._data.push([false, 'Not ticked', 'Wine', '', '', '', '', '']);
 replies.push({ ok: true, job_id: 'job1' });
 ctx.runNow();
 assert.strictEqual(calls[0].url, 'https://api.maritime.sh/api/agents/agent-1/chat');
 assert.strictEqual(calls[0].auth, 'Bearer mk_test');
 assert.strictEqual(calls[0].msg.cmd, 'run'); assert.strictEqual(calls[0].msg.secret, 's3');
-assert.strictEqual(JSON.stringify(calls[0].msg.job.inputs.map(i => i.query)), JSON.stringify(['Halter Ranch']));
+assert.strictEqual(JSON.stringify(calls[0].msg.job.inputs.map(i => i.query)), JSON.stringify(['Paso Robles']));
 assert.strictEqual(sheets['Agent Inputs']._data[1][5], 'Queued');
 assert.strictEqual(ctx.triggers.length, 1);
 
@@ -106,7 +106,7 @@ ctx.checkResults();
 assert.strictEqual(sheets['Agent Leads']._data.length, 2);
 assert.strictEqual(sheets['Agent Inputs']._data[1][5], 'Running');
 replies.push({ ok: true, status: 'done', epoch: 1, leads: [], lead_cursor: 0, more: false, log: [], log_cursor: 0, done_rows: [] });
-replies.push({ ok: true, status: 'done', epoch: 1, leads: [lead], lead_cursor: 1, more: false, log: [], log_cursor: 0, done_rows: [{ row: 2, leads: 1 }] });
+replies.push({ ok: true, status: 'done', epoch: 1, leads: [lead], lead_cursor: 1, more: false, log: [], log_cursor: 0, done_rows: [{ row: 2, leads: 1, error: '' }] });
 ctx.checkResults();
 assert.strictEqual(sheets['Agent Leads']._data.length, 2, 'duplicate lead after restart must not be re-added');
 assert.strictEqual(sheets['Agent Inputs']._data[1][5], 'Done: 1 lead(s)');
@@ -136,8 +136,8 @@ assert.strictEqual(row[H.indexOf('Entity Type')], 'Winery'); assert.strictEqual(
 // connect agent via pasted code
 ctx.SpreadsheetApp.getUi = () => ({ alert: m => ctx._alerts.push(m), prompt: () => ({ getSelectedButton: () => 'OK', getResponseText: () => ' agent-2|mk_abc|sec9 ' }),
   Button: { OK: 'OK' }, ButtonSet: { OK_CANCEL: 1 } });
-replies.push({ ok: true, models: ['parley'], parley_spend_usd: 0, parley_cap_usd: 8 });
+replies.push({ ok: true, models: ['parley'], parley_spend_usd: 0, parley_cap_usd: 8, model_check: { parley: 'HTTP 401: Invalid user key' } });
 ctx.connectAgent();
 assert.strictEqual(ctx.props.AGENT_ID, 'agent-2'); assert.strictEqual(ctx.props.MARITIME_KEY, 'mk_abc'); assert.strictEqual(ctx.props.APP_SECRET, 'sec9');
-assert(/Connected/.test(ctx._alerts.pop()));
+assert(/key does not work/.test(ctx._alerts.pop()), 'bad key must be reported');
 console.log('apps script harness: all checks passed');

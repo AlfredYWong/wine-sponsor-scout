@@ -36,7 +36,8 @@ class FakeLLM:
         if "pick sponsor targets" in system:
             return json.dumps({"orgs": [
                 {"name": "Halter Ranch", "type": "Vineyard", "website": "https://www.halterranch.com", "why": "Paso table"},
-                {"name": "Ghost Winery", "type": "Vineyard", "website": "https://ghost.example", "why": "invented"}]}), "fake"
+                {"name": "Ghost Winery", "type": "Vineyard", "website": "https://ghost.example", "why": "invented"},
+                {"name": "Paso Wine Alliance", "type": "Association", "website": "https://halterranch.com/x", "why": "assoc"}]}), "fake"
         if "Extract facts" in system:
             return json.dumps({"facts": [{"fact": "Paso Robles estate winery.", "page": "P1"}, {"fact": "bogus", "page": "P9"}],
                                "contacts": [
@@ -56,7 +57,7 @@ class Pipeline(unittest.TestCase):
 
     @mock.patch("scout.pipeline.has_mx", return_value=True)
     def test_leads(self, _):
-        leads = list(self.r.run_input({"row": 3, "query": "Halter Ranch", "kind": "Company", "officer": "Alfred"},
+        leads = list(self.r.run_input({"row": 3, "query": "Paso Robles", "kind": "Region", "officer": "Alfred"},
                                       self.known, warm={"halter ranch"}, declined=set()))
         self.assertEqual([l["first_name"] for l in leads], ["Jane", "Bob"])          # Northeast first; Zed dropped
         jane, bob = leads
@@ -67,23 +68,38 @@ class Pipeline(unittest.TestCase):
         self.assertIn("[1] https://halterranch.com/", jane["sources"])
         self.assertTrue(any("ghost.example not in search results" in m for _, m in self.logs))
         self.assertTrue(any("Zed Fake" in m for _, m in self.logs))
+        self.assertTrue(any("Paso Wine Alliance: association" in m for _, m in self.logs))   # associations never become leads
 
     @mock.patch("scout.pipeline.has_mx", return_value=True)
-    def test_skip_known_unless_asked(self, _):
+    def test_skip_known(self, _):
         self.known["domains"].add("halterranch.com")
         leads = list(self.r.run_input({"row": 4, "query": "Paso Robles", "kind": "Region"}, self.known, set(), set()))
         self.assertEqual(leads, [])
         self.assertTrue(any("already in the tracker" in m for _, m in self.logs))
 
 
+class FailingLLM(FakeLLM):
+    def chat(self, *a, **k):
+        raise RuntimeError("no model answered (parley: HTTP 401 Invalid user key)")
+
+
 class Server(unittest.TestCase):
+    def test_row_error_reported(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(config, "DATA_DIR", d):
+            r = server.handle({"cmd": "run", "job": {"inputs": [{"row": 5, "query": "Saperavi", "kind": "Varietal"}]}})
+            server._jobs.get_nowait()
+            server.run_job(r["job_id"], llm=FailingLLM(), web=FakeWeb())
+            out = server.handle({"cmd": "results", "job_id": r["job_id"]})
+            self.assertEqual(out["done_rows"][0]["row"], 5)
+            self.assertIn("Invalid user key", out["done_rows"][0]["error"])
+
     @mock.patch("scout.pipeline.has_mx", return_value=False)
     def test_run_and_results(self, _):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(config, "DATA_DIR", d), \
                 mock.patch.object(config, "APP_SECRET", "s3"):
             self.assertEqual(server.handle({"cmd": "ping"})["error"], "bad secret")
-            r = server.handle({"cmd": "run", "secret": "s3", "job": {"inputs": [{"row": 2, "query": "Halter Ranch", "kind": "Company"}],
-                                                                     "known": {"emails": ["bob.ray@halterranch.com"]}, "declined": ["Halter Ranch"]}})
+            r = server.handle({"cmd": "run", "secret": "s3", "job": {"inputs": [{"row": 2, "query": "Paso Robles", "kind": "Region"}],
+                                                                     "known": {"emails": ["x@other.example"]}, "declined": ["Halter Ranch"]}})
             self.assertTrue(r["ok"])
             server._jobs.get_nowait()
             r2 = server.handle({"cmd": "run", "secret": "s3", "job": {"inputs": [{"query": "x"}], "client_token": "abc-1"}})
@@ -93,12 +109,10 @@ class Server(unittest.TestCase):
             server.run_job(r["job_id"], llm=FakeLLM(), web=FakeWeb())
             out = server.handle({"cmd": "results", "secret": "s3", "job_id": r["job_id"]})
             self.assertEqual(out["status"], "done")
-            # no MX record -> no pattern guess; Bob is reachable only via the general inbox
-            self.assertEqual([(l["first_name"], l["email_confidence"]) for l in out["leads"]],
-                             [("Jane", "Published"), ("Bob", "Generic inbox")])
-            self.assertEqual(out["leads"][1]["email"], "info@halterranch.com")
+            # no MX record -> no pattern guess; Bob only has the general inbox, so he is not a lead
+            self.assertEqual([(l["first_name"], l["email_confidence"]) for l in out["leads"]], [("Jane", "Published")])
             self.assertEqual(out["leads"][0]["template_version"], "Officer decision")
-            self.assertEqual(out["done_rows"], [{"row": 2, "leads": 2}])
+            self.assertEqual(out["done_rows"], [{"row": 2, "leads": 1, "error": ""}])
             again = server.handle({"cmd": "results", "secret": "s3", "job_id": r["job_id"], "lead_cursor": out["lead_cursor"], "log_cursor": out["log_cursor"]})
             self.assertEqual(again["leads"], [])
 

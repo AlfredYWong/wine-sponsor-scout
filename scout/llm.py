@@ -45,6 +45,20 @@ class LLM:
     def available(self):
         return sorted(self.providers)
 
+    def check(self):
+        """Try each configured provider with a tiny request; returns {name: "ok" | reason}."""
+        out = {}
+        for name, (base, key, model) in self.providers.items():
+            try:
+                r = self.http.post(f"{base.rstrip('/')}/chat/completions", headers={"Authorization": f"Bearer {key}"},
+                                   json={"model": model, "max_tokens": 5, "messages": [{"role": "user", "content": "Say ok"}]})
+                if name == "parley" and r.headers.get("x-parley-v1-cost"):
+                    self.spend.add(float(r.headers["x-parley-v1-cost"]))
+                out[name] = "ok" if r.status_code == 200 else f"HTTP {r.status_code}: {r.text[:120]}"
+            except httpx.HTTPError as e:
+                out[name] = f"{type(e).__name__}"
+        return out
+
     def chat(self, role, system, user, max_tokens=1500):
         errors = []
         for name in ROLE_ORDER[role]:

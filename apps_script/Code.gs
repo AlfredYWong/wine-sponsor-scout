@@ -22,9 +22,9 @@ var STATUS_LIST = ['No request sent', 'Sent request', 'Confirmed donation', 'Rej
 var ENTITY_TYPES = ['Winery', 'Importer', 'Distributor', 'Wholesaler', 'Association', 'Retail', 'Consultant', 'School', 'Other'];
 var ENTITY_TYPE_OF = { Vineyard: 'Winery', Importer: 'Importer', Distributor: 'Distributor', Association: 'Association',
   Retailer: 'Retail', Other: 'Other' };
-var KINDS = ['Wine', 'Company', 'Region', 'Distributor search'];
+var KINDS = ['Region', 'Varietal', 'Theme'];
 
-var INPUT_HEADERS = ['Run?', 'What to research (wine, producer, region or company)', 'Kind', 'Officer', 'Notes for the agent',
+var INPUT_HEADERS = ['Run?', 'What to research (a region, varietal or theme)', 'Kind', 'Officer', 'Notes for the agent',
   'Status (agent)', 'Job', 'Last run'];
 // First 10 columns match the team's TRACKER tab (A:J) so a vetted row can be copied straight across.
 var LEAD_HEADERS = ['Outreach Owner', 'Outreach Status', 'Region', 'Entity Name', 'Contact First Name', 'Contact Last Name',
@@ -93,9 +93,14 @@ function connectAgent() {
 
 function testConnection() {
   try {
-    var r = callAgent_({ cmd: 'ping' });
-    SpreadsheetApp.getUi().alert('Connected. Models: ' + (r.models.join(', ') || 'NONE – add a model key') +
-      '. Parley spend $' + r.parley_spend_usd + ' of $' + r.parley_cap_usd + '.');
+    var r = callAgent_({ cmd: 'ping', check: true });
+    var mc = r.model_check || {}, names = Object.keys(mc);
+    var bad = names.filter(function (n) { return mc[n] !== 'ok'; });
+    var msg = !names.length ? 'Connected, but NO model key is set – ask the admin.'
+      : bad.length === names.length ? 'Connected, but the model key does not work: ' + bad.map(function (n) { return n + ' (' + mc[n] + ')'; }).join('; ') + ' – ask the admin.'
+      : 'Connected and working. Models OK: ' + names.filter(function (n) { return mc[n] === 'ok'; }).join(', ') +
+        (bad.length ? ' (not working: ' + bad.join(', ') + ')' : '') + '. Parley spend $' + r.parley_spend_usd + ' of $' + r.parley_cap_usd + '.';
+    SpreadsheetApp.getUi().alert(msg);
   } catch (e) { SpreadsheetApp.getUi().alert(String(e.message || e)); }
 }
 
@@ -108,7 +113,7 @@ function runNow() {
   for (var r = 1; r < values.length; r++) {
     var v = values[r];
     if (v[0] === true && String(v[1]).trim() && !/^(Running|Queued)/.test(v[5])) {
-      inputs.push({ row: r + 1, query: String(v[1]).trim(), kind: v[2] || 'Wine', officer: v[3] || '', notes: v[4] || '' });
+      inputs.push({ row: r + 1, query: String(v[1]).trim(), kind: KINDS.indexOf(v[2]) >= 0 ? v[2] : 'Region', officer: v[3] || '', notes: v[4] || '' });
     }
   }
   if (!inputs.length) return toast_('Tick "Run?" on at least one row of ' + TAB.inputs + ' first.');
@@ -205,13 +210,13 @@ function checkResults() {
 
 function markInputs_(sh, id, r, running) {
   var v = sh.getDataRange().getValues(), done = {};
-  (r.done_rows || []).forEach(function (d) { done[d.row] = d.leads; });
+  (r.done_rows || []).forEach(function (d) { done[d.row] = d; });
   for (var i = 1; i < v.length; i++) {
     if (String(v[i][6]) !== id) continue;
     var row = i + 1;
     if (done[row] !== undefined) {
       sh.getRange(row, 1).setValue(false);
-      sh.getRange(row, 6).setValue('Done: ' + done[row] + ' lead(s)');
+      sh.getRange(row, 6).setValue(done[row].error ? 'Error – see Agent Log' : 'Done: ' + done[row].leads + ' lead(s)');
     } else if (running) {
       sh.getRange(row, 6).setValue('Running');
     } else {
@@ -367,7 +372,8 @@ function resetTemplates() {
 
 function tab_(ss, name, headers) {
   var sh = ss.getSheetByName(name) || ss.insertSheet(name);
-  if (sh.getLastRow() === 0) {
+  if (sh.getLastRow() > 0) sh.getRange(1, 1, 1, headers.length).setValues([headers]);   // keep headers current
+  else {
     sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold')
       .setBackground('#7B1E3A').setFontColor('#ffffff').setWrap(true);
     sh.setFrozenRows(1);
@@ -407,17 +413,6 @@ var DEFAULT_TEMPLATES = [
     '• Brand visibility with the full audience of ~300 guests', '',
     'There is no fee to participate.', '',
     '{{closing_cta}}', '', 'Best,', '{{sender_block}}'].join('\n')],
-  ['B', 'Trade association / regional body', 'Member opportunity: {{region}} wines at MIT Sloan\'s annual tasting – March 4, 2027', [
-    'Hi {{first_name}},', '',
-    'My name is {{sender_first}}, {{sender_role}} of the MIT Sloan Wine Club at the MIT Sloan School of Management.', '',
-    '{{personal_hook}}', '',
-    'On {{event_date}} we are hosting our flagship annual tasting for {{attendees}} on {{venue}}, and we would love to showcase {{region}}. We know your calendar is planned well in advance, so we have two simple asks:',
-    '1. Share the opportunity with your members, especially those with East Coast representation or a Massachusetts distributor. A ready-to-paste member blurb is below, and I\'m happy to send a PDF for your members\' website.',
-    '2. Explore a {{region}} educational seminar on the MIT campus in fall 2027, if it fits your plans for the second half of the year.', '',
-    '{{closing_cta}}', '', 'Best,', '{{sender_block}}', '', '---', 'Member blurb (to forward)', '',
-    'Sponsorship opportunity: MIT Sloan Wine Club Annual Tasting – {{event_date}}',
-    'The MIT Sloan Wine Club invites {{association_name}} members to pour their wines at its flagship annual tasting for {{attendees}}, {{event_time}} on {{venue}}. Wineries donate in increments of six bottles per varietal. Donations of 24 bottles or more get a dedicated table (with the option of a representative); smaller donations are poured at a shared table. There is no fee to participate.',
-    'All sponsors receive logo placement across event materials, visibility with the full audience, and a QR code so guests can explore and buy their wines. Contact {{sender_full}} at {{sender_email}}.'].join('\n')],
   ['C', "Last year's sponsor (renewal)", 'Thank you, and an invitation for March 4, 2027', [
     'Hi {{first_name}},', '',
     "Thank you again for supporting the MIT Sloan Wine Club's 2026 tasting. {{last_year_detail}} was a highlight for our guests.", '',
@@ -434,18 +429,18 @@ var DEFAULT_TEMPLATES = [
 ];
 
 var README = [
-  'Finds wine sponsors, their contacts and emails, and drafts a pitch for you. It never sends anything.',
+  'Finds named people at wineries, importers and distributors, with their emails, and drafts a pitch for you. It never sends anything.',
   '',
   'ONCE: add your name, role and email on the Senders tab.',
   '',
   'USE IT:',
-  '1. Agent Inputs tab: type a winery, wine, region or company, pick a Kind, add your name, and tick Run?.',
+  '1. Agent Inputs tab: type a region, varietal or theme (e.g. Willamette Valley, Saperavi, women-led wineries), pick that Kind, add your name, and tick Run?.',
   '2. Menu Wine Agent ▸ Run now. The first time, click Allow (if Google warns you: Advanced ▸ Go to … ▸ Allow).',
   '3. Wait 5–15 minutes. Leads appear on Agent Leads.',
   '4. Check the Sources links, copy the draft into your own email, fill any [[brackets]], and send it yourself.',
   '5. Set Outreach Status, then copy columns A–J to TRACKER.',
   '',
-  'EMAIL CONFIDENCE: Published = on their website, safe to use · Pattern-inferred = double-check it · Generic inbox = ask them to forward it.',
+  'EMAIL CONFIDENCE: Published = on their website, safe to use · Pattern-inferred = built from the company\'s email format, double-check it.',
   '',
   'PROBLEMS: no menu = reload the page · "waking up" = wait a minute and retry · error = send Alfred the Agent Log lines.'
 ];
