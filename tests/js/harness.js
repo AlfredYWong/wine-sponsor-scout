@@ -75,6 +75,7 @@ ctx.props.MARITIME_KEY = 'mk_test'; ctx.props.AGENT_ID = 'agent-1'; ctx.props.AP
 ctx.setupTabs();
 for (const t of ['Agent Inputs', 'Agent Leads', 'Template', 'Event Facts', 'Senders', 'Agent Log', 'Agent Read Me']) assert(sheets[t], 'missing tab ' + t);
 assert.strictEqual(sheets['Template']._data.length, 7);
+assert.strictEqual(sheets['Event Facts']._data.length, 8);
 sheets['Senders']._data.push(['Alfred', 'Alfred W', 'Alfred', 'Co-President', 'MBA Candidate', 'a@x.edu', '']);
 
 // known data
@@ -120,9 +121,14 @@ assert.strictEqual(subj, 'Halter Ranch Syrah in front of 300 MIT students – Ma
 assert(body.startsWith('Hi Jane,'));
 assert(body.includes("I'm Co-President of the MIT Sloan Wine Club"));
 assert(body.includes('Your Paso Syrah stood out.'));
-assert(body.includes("I'd love to make this evening work hard for Halter Ranch."));
+assert(body.includes('a real showcase for Halter Ranch'));
 assert(body.includes('Alfred W | Co-President, MIT Sloan Wine Club'));
-assert(body.includes('[[confirm-by date]]'), 'open facts stay visible');
+assert(!/confirm|deliver/i.test(body), 'no timeline/logistics in the pitch');
+assert(body.includes('set up a quick call in the next week'));
+// an officer with no Senders row gets readable placeholders, and no stray phone placeholder
+const d2 = ctx.renderDraft_(lead, 'Nobody', ctx.draftContext_());
+assert(d2.body.includes("I'm [[Your role]] of the MIT Sloan Wine Club") && d2.body.includes('[[Your full name]] | [[Your role]]'));
+assert(!/sender_phone_line|\[\[sender_/.test(d2.body), d2.body.slice(-200));
 assert(!/\{\{/.test(body), 'no raw placeholders left: ' + (body.match(/\{\{[^}]+\}\}/g) || []));
 assert.strictEqual(row[1], 'No request sent');
 assert.strictEqual(row[H.indexOf('Entity Name')], 'Halter Ranch'); assert.strictEqual(row[H.indexOf('Email')], 'jane@halterranch.com');

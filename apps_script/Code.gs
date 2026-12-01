@@ -49,6 +49,7 @@ function onOpen() {
     .addItem('Test connection', 'testConnection')
     .addItem('Set up agent tabs (admin, once)', 'setupTabs')
     .addItem('Connect agent (admin, once)', 'connectAgent')
+    .addItem('Reset Template + Event Facts to defaults (admin)', 'resetTemplates')
     .addToUi();
 }
 
@@ -274,11 +275,14 @@ function renderDraft_(lead, officer, ctx) {
   v.company = lead.sponsor_name; v.association_name = lead.sponsor_name;
   v.wine_or_brand = lead.wine_or_brand || lead.sponsor_name; v.region = lead.region || '';
   v.personal_hook = lead.personal_hook || ''; v.portfolio_suggestion = lead.portfolio_suggestion || '';
+  var ask = { sender_first: 'Your first name', sender_full: 'Your full name', sender_role: 'Your role',
+    sender_program: 'Your program, e.g. MBA Candidate', sender_email: 'Your email' };
+  Object.keys(ask).forEach(function (k) { if (!v[k]) v[k] = '[[' + ask[k] + ']]'; });
   v.sender_phone_line = v.sender_phone ? ' | ' + v.sender_phone : '';
   var cta = ctx.t.CTA ? ctx.t.CTA.body : '', sig = ctx.t.SIGNATURE ? ctx.t.SIGNATURE.body : '';
   function fill(text) {
     return String(text).replace('{{closing_cta}}', cta).replace('{{sender_block}}', sig)
-      .replace(/\{\{\s*([a-z_]+)\s*\}\}/g, function (m, k) { return v[k] ? v[k] : '[[' + k + ']]'; });
+      .replace(/\{\{\s*([a-z_]+)\s*\}\}/g, function (m, k) { return k in v ? v[k] : '[[' + k + ']]'; });
   }
   return { subject: fill(tpl.subject), body: fill(tpl.body) };
 }
@@ -342,6 +346,19 @@ function setupTabs() {
   toast_('Agent tabs ready. Fill in "' + TAB.senders + '" and the [[ ]] values on "' + TAB.facts + '".');
 }
 
+function resetTemplates() {
+  var ui = SpreadsheetApp.getUi();
+  if (ui.alert('Replace the Template and Event Facts tabs with the default wording? Your edits there will be lost.',
+    ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
+  var ss = ss_();
+  [[TAB.template, DEFAULT_TEMPLATES, 4], [TAB.facts, DEFAULT_FACTS, 3]].forEach(function (t) {
+    var sh = ss.getSheetByName(t[0]);
+    if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).clearContent();
+    sh.getRange(2, 1, t[1].length, t[2]).setValues(t[1]);
+  });
+  toast_('Template and Event Facts reset. Use "Redraft selected leads" to refresh existing drafts.');
+}
+
 function tab_(ss, name, headers) {
   var sh = ss.getSheetByName(name) || ss.insertSheet(name);
   if (sh.getLastRow() === 0) {
@@ -360,18 +377,14 @@ var DEFAULT_FACTS = [
   ['venue', 'the MIT campus in Cambridge, MA', 'Add the building once booked'],
   ['attendees', '~300 MIT students', ''],
   ['bottles_ask', 'donations in increments of six bottles per varietal', ''],
-  ['commit_by', '[[confirm-by date]]', 'e.g. Friday, January 29, 2027'],
-  ['deliver_by', '[[deliver-by date]]', 'e.g. Friday, February 19, 2027'],
-  ['delivery_route', '[[delivery route]]', 'How wine legally reaches us in MA, e.g. "through your Massachusetts distributor"'],
   ['target_event', '2027 C-f(x) – Mar 4, 2027', 'Goes in the Target Event / Date column'],
   ['last_year_detail', '[[what they poured in 2026]]', 'Filled by the officer for renewal emails']
 ];
 
 var SIG = '{{sender_first}}\n\n{{sender_full}} | {{sender_role}}, MIT Sloan Wine Club\nMIT Sloan School of Management, {{sender_program}}\n{{sender_email}}{{sender_phone_line}}';
 
-var CTA = "I'd love to make this evening work hard for {{company}}. Just reply with any questions, or let's grab 15 minutes " +
-  "this week. I'll come with ideas on which wines to pour and how to feature {{company}} so you get the most out of " +
-  "300 future business leaders tasting your wine.";
+var CTA = "I'd be happy to answer any questions over email, or to set up a quick call in the next week to explore how " +
+  "we can make this evening a real showcase for {{company}}, from which wines to pour to how we feature you on the night.";
 
 var DEFAULT_TEMPLATES = [
   ['A', 'Winery, importer or distributor (cold)', '{{wine_or_brand}} in front of 300 MIT students – March 4, 2027', [
@@ -386,7 +399,7 @@ var DEFAULT_TEMPLATES = [
     '• Logo placement across event materials (website, flyers, photo booth, digital displays)',
     '• A QR code at your table so guests can explore and buy your wines',
     '• Brand visibility with the full audience of ~300 guests', '',
-    'There is no fee to participate. Wine needs to be confirmed by {{commit_by}} and delivered by {{deliver_by}} {{delivery_route}}.', '',
+    'There is no fee to participate.', '',
     '{{closing_cta}}', '', 'Best,', '{{sender_block}}'].join('\n')],
   ['B', 'Trade association / regional body', 'Member opportunity: {{region}} wines at MIT Sloan\'s annual tasting – March 4, 2027', [
     'Hi {{first_name}},', '',
@@ -398,7 +411,7 @@ var DEFAULT_TEMPLATES = [
     '{{closing_cta}}', '', 'Best,', '{{sender_block}}', '', '---', 'Member blurb (to forward)', '',
     'Sponsorship opportunity: MIT Sloan Wine Club Annual Tasting – {{event_date}}',
     'The MIT Sloan Wine Club invites {{association_name}} members to pour their wines at its flagship annual tasting for {{attendees}}, {{event_time}} on {{venue}}. Wineries donate in increments of six bottles per varietal. Donations of 24 bottles or more get a dedicated table (with the option of a representative); smaller donations are poured at a shared table. There is no fee to participate.',
-    'All sponsors receive logo placement across event materials, visibility with the full audience, and a QR code so guests can explore and buy their wines. Please confirm by {{commit_by}}. Contact {{sender_full}} at {{sender_email}}.'].join('\n')],
+    'All sponsors receive logo placement across event materials, visibility with the full audience, and a QR code so guests can explore and buy their wines. Contact {{sender_full}} at {{sender_email}}.'].join('\n')],
   ['C', "Last year's sponsor (renewal)", 'Thank you, and an invitation for March 4, 2027', [
     'Hi {{first_name}},', '',
     "Thank you again for supporting the MIT Sloan Wine Club's 2026 tasting. {{last_year_detail}} was a highlight for our guests.", '',
@@ -407,7 +420,8 @@ var DEFAULT_TEMPLATES = [
     '{{closing_cta}}', '', 'With thanks,', '{{sender_block}}'].join('\n')],
   ['D', 'Follow-up (7–10 days, no reply)', 'Re: [[original subject]]', [
     'Hi {{first_name}},', '',
-    "Following up in case my note got buried. We'd love to pour {{wine_or_brand}} for {{attendees}} on March 4. Even six bottles of one varietal gets you on a table, and 24 gets you your own. We're confirming sponsors by {{commit_by}}.", '',
+    "Following up in case my note got buried. We'd love to pour {{wine_or_brand}} for {{attendees}} on March 4. Even six bottles of one varietal gets you on a table, and 24 gets you your own.", '',
+    "Happy to answer any questions over email, or to find 15 minutes for a call in the next week.", '',
     "If someone else on your team handles this, I'd be grateful for a pointer.", '', 'Best,', '{{sender_first}}'].join('\n')],
   ['CTA', 'Closing call to action (used in A, B, C)', '', CTA],
   ['SIGNATURE', 'Sender block (from the Senders tab)', '', SIG]
