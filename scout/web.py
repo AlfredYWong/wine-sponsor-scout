@@ -20,16 +20,25 @@ class Web:
                                  headers={"User-Agent": config.USER_AGENT})
         self._search = searcher
 
+    BACKENDS = ("duckduckgo", "brave", "mojeek", "yahoo", "startpage", "bing", "google")
+    AD_HOSTS = ("bing.com/aclick", "duckduckgo.com/y.js", "googleadservices", "doubleclick", "/aclk?")
+
     def search(self, query, n=8):
+        """Try free engines in turn until one answers; data-centre IPs are often refused by some."""
         if self._search:
             return self._search(query, n)
         from ddgs import DDGS
-        try:
-            rows = DDGS().text(query, max_results=n) or []
-        except Exception:
-            return []
-        return [{"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")}
-                for r in rows if r.get("href") and not blocked(r.get("href"))]
+        for backend in self.BACKENDS:
+            try:
+                rows = DDGS(timeout=10).text(query, max_results=n, backend=backend) or []
+            except Exception:
+                rows = []
+            out = [{"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")}
+                   for r in rows if r.get("href") and not blocked(r["href"])
+                   and not any(a in r["href"] for a in self.AD_HOSTS)]
+            if out:
+                return out
+        return []
 
     def fetch(self, url):
         """Return (final_url, html, text) or None. Text is the readable page body."""
