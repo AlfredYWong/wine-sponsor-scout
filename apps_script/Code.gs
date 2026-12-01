@@ -350,9 +350,41 @@ function setupTabs() {
   toast_('Agent tabs ready. Fill in "' + TAB.senders + '" and the [[ ]] values on "' + TAB.facts + '".');
 }
 
+// The templates as a general reader sees them: event facts filled in, everything person-specific as [[placeholders]].
+var GENERIC_FIELDS = {
+  first_name: 'Recipient first name', company: 'Company', association_name: 'Company', wine_or_brand: 'Wine or brand',
+  region: 'Region', personal_hook: '1–2 sentences showing you know their wines',
+  portfolio_suggestion: 'a wine from their portfolio', last_year_detail: 'what they poured in 2026',
+  sender_first: 'Your first name', sender_full: 'Your full name', sender_role: 'Your role',
+  sender_program: 'Your program, e.g. MBA Candidate', sender_email: 'Your email', sender_phone_line: ''
+};
+
+function genericTemplates_() {
+  var facts = {};
+  DEFAULT_FACTS.forEach(function (f) { facts[f[0]] = f[1]; });
+  var t = {};
+  DEFAULT_TEMPLATES.forEach(function (r) { t[r[0]] = r; });
+  function fill(text) {
+    return String(text).replace('{{closing_cta}}', CTA).replace('{{sender_block}}', SIG)
+      .replace(/\{\{\s*([a-z_]+)\s*\}\}/g, function (m, k) {
+        if (k in facts) return facts[k];
+        if (k in GENERIC_FIELDS) return GENERIC_FIELDS[k] ? '[[' + GENERIC_FIELDS[k] + ']]' : '';
+        return '[[' + k + ']]';
+      });
+  }
+  var out = ['', 'EMAIL TEMPLATES (reference copy; the agent fills these in for you. Edit the live wording on the Template tab)'];
+  ['A', 'C', 'D'].forEach(function (v) {
+    if (!t[v]) return;
+    out.push('', '--- ' + v + ': ' + t[v][1] + ' ---', 'Subject: ' + fill(t[v][2]), '');
+    fill(t[v][3]).split('\n').forEach(function (line) { out.push(line); });
+  });
+  return out;
+}
+
 function writeReadMe_(rm) {
   if (rm.getLastRow() > 1) rm.getRange(2, 1, rm.getLastRow() - 1, 1).clearContent();
-  rm.getRange(2, 1, README.length, 1).setValues(README.map(function (l) { return [l]; })).setWrap(true);
+  var lines = README.concat(genericTemplates_());
+  rm.getRange(2, 1, lines.length, 1).setValues(lines.map(function (l) { return [l]; })).setWrap(true);
   rm.setColumnWidth(1, 900);
 }
 

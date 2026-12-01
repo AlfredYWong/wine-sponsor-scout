@@ -140,4 +140,10 @@ replies.push({ ok: true, models: ['parley'], parley_spend_usd: 0, parley_cap_usd
 ctx.connectAgent();
 assert.strictEqual(ctx.props.AGENT_ID, 'agent-2'); assert.strictEqual(ctx.props.MARITIME_KEY, 'mk_abc'); assert.strictEqual(ctx.props.APP_SECRET, 'sec9');
 assert(/key does not work/.test(ctx._alerts.pop()), 'bad key must be reported');
+// read me carries generic templates with placeholders, no raw {{ }}
+const rmText = sheets['Agent Read Me']._data.map(r => r[0]).join('\n');
+assert(rmText.includes('--- A: Winery, importer or distributor (cold) ---'));
+assert(rmText.includes('Hi [[Recipient first name]],') && rmText.includes('[[Your full name]] | [[Your role]], MIT Sloan Wine Club'));
+assert(rmText.includes('Thursday, March 4, 2027') && rmText.includes('--- C:') && rmText.includes('--- D:'));
+assert(!/\{\{/.test(rmText), 'raw placeholder in read me');
 console.log('apps script harness: all checks passed');
