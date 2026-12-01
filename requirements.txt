@@ -1,0 +1,4 @@
+httpx==0.29.0
+dnspython==2.9.2
+ddgs==9.16.1
+trafilatura==2.4.0

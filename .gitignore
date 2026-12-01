@@ -2,3 +2,4 @@
 *.json.key
 .maritime/
 __pycache__/
+.venv/
