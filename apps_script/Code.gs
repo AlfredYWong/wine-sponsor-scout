@@ -99,6 +99,12 @@ function draftRows_(sh, first, last, force) {
   return n;
 }
 
+// Sheets turns typed dates like "Thursday, March 4, 2027" into date values; write them back out in words.
+function asText_(x) {
+  if (x instanceof Date) return Utilities.formatDate(x, Session.getScriptTimeZone(), 'EEEE, MMMM d, yyyy');
+  return String(x);
+}
+
 function rowObj_(row) {
   var o = {};
   LEAD_HEADERS.forEach(function (h, i) { o[h] = row[i] === undefined || row[i] === null ? '' : row[i]; });
@@ -171,7 +177,7 @@ function readmeContext_() {
     if (a === 'EVENT FACTS' || a === 'EMAIL TEMPLATES') { mode = a; i++; continue; }   // skip the column-header row
     if (!a) continue;
     if (/^[A-Z ]{6,}$/.test(a) && a !== 'CTA' && a !== 'SIGNATURE') { mode = ''; continue; }  // another section title
-    if (mode === 'EVENT FACTS') facts[a] = String(v[i][1]);
+    if (mode === 'EVENT FACTS') facts[a] = asText_(v[i][1]);
     if (mode === 'EMAIL TEMPLATES') templates[a] = { subject: String(v[i][2]), body: String(v[i][3]) };
   }
   return { facts: facts, templates: templates };
@@ -352,6 +358,7 @@ function writeReadme_(sh, facts, templates) {
   add('');
   add('EMAIL TEMPLATES'); add('Version', 'Use for', 'Subject', 'Body (edit freely; {{placeholders}} are filled from the Leads row)');
   templates.forEach(function (t) { add(t[0], t[1], t[2], t[3]); });
+  sh.getRange(1, 1, rows.length, 4).setNumberFormat('@');   // plain text: stop Sheets turning facts into dates
   sh.getRange(1, 1, rows.length, 4).setValues(rows).setWrap(true).setVerticalAlignment('top');
   sh.setColumnWidth(1, 150); sh.setColumnWidth(2, 520); sh.setColumnWidth(3, 280); sh.setColumnWidth(4, 520);
   sh.getRange(1, 1).setFontWeight('bold').setFontSize(14);

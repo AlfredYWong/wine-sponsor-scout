@@ -52,7 +52,7 @@ function load(sheets) {
     SpreadsheetApp: { getActive: () => ss, getUi: () => ui, newDataValidation: () => chain, newConditionalFormatRule: () => chain },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: k => { delete props[k]; } }) },
     ScriptApp: { getProjectTriggers: () => triggers, deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1) },
-    Utilities: { formatDate: (d) => d.toISOString().slice(0, 10) }, Session: { getScriptTimeZone: () => 'UTC' },
+    Utilities: { formatDate: (d, tz, f) => f === 'EEEE, MMMM d, yyyy' ? d.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : d.toISOString().slice(0, 10) }, Session: { getScriptTimeZone: () => 'UTC' },
     console, Date,
   };
   vm.createContext(ctx);
@@ -128,7 +128,7 @@ assert(s3['Conversation Log'].endsWith('Reply: Interested, asked how many bottle
 
 // ===== 5. README edits drive drafts; Template C on redraft
 const rm = sheets.README._data;
-rm.find(r => r[0] === 'event_date')[1] = 'Friday, March 5, 2027';
+rm.find(r => r[0] === 'event_date')[1] = new Date(Date.UTC(2027, 2, 5));                          // Sheets auto-converts to a date
 rm.find(r => r[0] === 'sender_role')[1] = 'Sponsorships Lead';
 L.getRange(3, c.col_('Template')).setValue('C');
 L._active = L.getRange(2, 1, 2, 1);
