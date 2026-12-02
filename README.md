@@ -1,5 +1,7 @@
 # wine-sponsor-scout
 
+> **Start here:** [`prompts/Wine_Club_Sponsor_Outreach_Kit.md`](prompts/Wine_Club_Sponsor_Outreach_Kit.md). Upload it to a new Claude Project/Cowork or a ChatGPT Project and say "start". It holds the event facts, research rules and email templates, and walks the AI through finding contacts and drafting emails. No APIs or servers are involved.
+
 A Google Sheets toolkit for student wine clubs that are looking for wine sponsors. There is no server, no API key and no cost.
 
 1. **Search:** each officer pastes the **universal search prompt** ([prompts/search_prompt.md](prompts/search_prompt.md), also on the Sheet's README tab) into their own Claude or ChatGPT with web search on. They fill in a region, varietal or theme, and get back a table of **named people at wineries, US importers and distributors**, each with an email, a short personal hook and sources.
