@@ -1,158 +1,163 @@
-// Runs apps_script/Code.gs against an in-memory fake of the Sheets API (only what Code.gs uses).
+// Runs apps_script/Code.gs (v2) against an in-memory fake of the Sheets API (only what the script uses).
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const J = x => JSON.stringify(x);
 
 function makeSheet(name, rows) {
-  const data = rows.map(r => r.slice());
+  const data = (rows || []).map(r => r.slice());
+  const bg = {};
   const width = () => Math.max(1, ...data.map(r => r.length));
-  const pad = () => data.forEach(r => { while (r.length < width()) r.push(''); });
-  const range = (r, c, nr, nc) => { const rg = {
-    getValues: () => { pad(); return data.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc)); },
-    getDisplayValues() { return this.getValues().map(rr => rr.map(String)); },
-    setValues: v => { v.forEach((row, i) => { while (data.length < r + i) data.push([]); row.forEach((x, j) => { const R = data[r - 1 + i]; while (R.length < c + j) R.push(''); R[c - 1 + j] = x; }); }); return rg; },
-    setValue: x => { while (data.length < r) data.push([]); const R = data[r - 1]; while (R.length < c) R.push(''); R[c - 1] = x; },
-    getRow: () => r, getLastRow: () => r + nr - 1,
-    setFontWeight() { return this; }, setBackground() { return this; }, setFontColor() { return this; }, setWrap() { return this; },
-    insertCheckboxes() {}, setDataValidation() {},
-  }; return rg; };
+  const cell = (r, c) => { while (data.length < r) data.push([]); const R = data[r - 1]; while (R.length < c) R.push(''); return R; };
+  const range = (r, c, nr, nc) => {
+    const rg = {
+      getRow: () => r, getLastRow: () => r + nr - 1, getColumn: () => c, getLastColumn: () => c + nc - 1, getSheet: () => api,
+      getValues: () => { const out = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) row.push((data[r - 1 + i] || [])[c - 1 + j] ?? ''); out.push(row); } return out; },
+      getDisplayValues() { return this.getValues().map(x => x.map(v => v instanceof Date ? v.toISOString().slice(0, 10) : String(v))); },
+      getValue: () => (data[r - 1] || [])[c - 1] ?? '',
+      setValues: v => { v.forEach((row, i) => row.forEach((x, j) => { cell(r + i, c + j)[c - 1 + j] = x; })); return rg; },
+      setValue: x => { cell(r, c)[c - 1] = x; return rg; },
+      setBackground: b => { bg[r + ',' + c] = b; return rg; },
+      clearContent: () => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) if (data[r - 1 + i]) data[r - 1 + i][c - 1 + j] = ''; return rg; },
+    };
+    ['setFontWeight', 'setFontColor', 'setWrap', 'setDataValidation', 'setNumberFormat', 'setVerticalAlignment', 'setFontSize'].forEach(f => rg[f] = () => rg);
+    return rg;
+  };
   const api = {
-    _data: data, getName: () => name,
-    getDataRange: () => range(1, 1, Math.max(data.length, 1), width()),
-    getRange: (a, b, c, d) => typeof a === 'string' ? range(1, 1, 1, 1) : range(a, b, c || 1, d || 1),
-    getLastRow: () => data.length, appendRow: r => data.push(r), setFrozenRows() {}, setColumnWidth() {},
-    getActiveRange: () => api._active,
+    _data: data, _bg: bg, getName: () => name, setName: n => { name = n; },
+    getLastRow: () => { let n = data.length; while (n > 0 && !data[n - 1].some(v => v !== '' && v !== null && v !== undefined)) n--; return n; },
+    getLastColumn: () => width(),
+    getDataRange: () => range(1, 1, Math.max(api.getLastRow(), 1), width()),
+    getRange: (r, c, nr, nc) => range(r, c, nr || 1, nc || 1),
+    getActiveRange: () => api._active, setFrozenRows() {}, setColumnWidth() {}, setConditionalFormatRules: x => { api._rules = x; },
+    clear: () => { data.length = 0; },
   };
   return api;
 }
 
-function load(sheets, fetchImpl) {
-  const props = {};
+function load(sheets) {
+  const order = Object.keys(sheets);
+  const props = {}, triggers = [], toasts = [], alerts = [];
+  let active = null, promptText = '', confirm = 'OK';
   const ss = {
-    getSheets: () => Object.values(sheets), getSheetByName: n => sheets[n] || null,
-    insertSheet: n => (sheets[n] = makeSheet(n, [])), toast: () => {}, getActiveSheet: () => ss._active,
+    getSheets: () => order.map(n => sheets[n]), getSheetByName: n => sheets[n] || null,
+    insertSheet: (n, idx) => { sheets[n] = makeSheet(n, []); order.splice(idx === undefined ? order.length : idx, 0, n); return sheets[n]; },
+    deleteSheet: sh => { const n = sh.getName(); delete sheets[n]; order.splice(order.indexOf(n), 1); },
+    setActiveSheet: sh => { active = sh; return sh; }, getActiveSheet: () => active,
+    moveActiveSheet: pos => { const n = active.getName(); order.splice(order.indexOf(n), 1); order.splice(pos - 1, 0, n); },
+    toast: m => toasts.push(m),
   };
-  const dv = { requireValueInList() { return dv; }, requireValueInRange() { return dv; }, setAllowInvalid() { return dv; }, build: () => ({}) };
-  const triggers = [];
+  const chain = new Proxy({}, { get: (t, k) => k === 'build' ? () => ({}) : () => chain });
+  const ui = { alert: (...a) => { alerts.push(a[0]); return confirm; }, prompt: () => ({ getSelectedButton: () => 'OK', getResponseText: () => promptText }),
+    createMenu: () => ({ addItem() { return this; }, addSeparator() { return this; }, addToUi() {} }), Button: { OK: 'OK' }, ButtonSet: { OK_CANCEL: 1 } };
   const ctx = {
-    SpreadsheetApp: { getActive: () => ss, getUi: () => ({ alert: m => { ctx._alerts.push(m); }, createMenu: () => ({ addItem() { return this; }, addSeparator() { return this; }, addToUi() {} }) }), newDataValidation: () => dv },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, setProperties: o => Object.assign(props, o), deleteProperty: k => { delete props[k]; } }) },
-    UrlFetchApp: { fetch: fetchImpl },
-    ScriptApp: { getProjectTriggers: () => triggers, deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1),
-      newTrigger: h => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => h }) }) }) }) },
-    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-    Utilities: { getUuid: () => 'tok-1' }, Session: { getActiveUser: () => ({ getEmail: () => '' }) },
-    _alerts: [], props, triggers, ss, console,
+    SpreadsheetApp: { getActive: () => ss, getUi: () => ui, newDataValidation: () => chain, newConditionalFormatRule: () => chain },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: k => { delete props[k]; } }) },
+    ScriptApp: { getProjectTriggers: () => triggers, deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1) },
+    Utilities: { formatDate: (d) => d.toISOString().slice(0, 10) }, Session: { getScriptTimeZone: () => 'UTC' },
+    console, Date,
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(__dirname + '/../../apps_script/Code.gs', 'utf8'), ctx);
+  ctx._ = { order, props, triggers, toasts, alerts, setPrompt: t => { promptText = t; }, ss };
   return ctx;
 }
 
-// ---- tracker tabs like the real one (columns abbreviated)
-const sheets = {
-  '2026-27 Longlist': makeSheet('2026-27 Longlist', [
-    ['', 'Assigned Officer', 'Status', 'Sponsor Name', 'Email Address'],
-    ['', 'Sam', 'Verbal / Soft Commitment', 'Verdant', 'Ron S <rs@verdant.example>'],
-    ['', 'Alex', 'Target Identified / Not Contacted', 'Willamette Valley Vineyards', '']]),
-  'TRACKER': makeSheet('TRACKER', [
-    ['Outreach Owner', 'Outreach Status', 'Region', 'Entity Name', 'Contact First Name', 'Contact Last Name', 'Entity Type', 'Relationship', 'Email', 'Notes'],
-    ['Alex', 'No request sent', 'Any', 'Ideal Wine & Spirits', 'Andrew', 'Bender', 'Importer', 'Donated last year', 'ab@ideal.example', '']]),
-  'Copy of Donation contact list': makeSheet('Copy of Donation contact list', [
-    ['', '', '', ''],
-    ['', 'Entity name', 'Relationship', 'Outreach status'],
-    ['', "Stag's Leap", 'Verbally committed', 'Rejected request'],
-    ['', 'Croatia Premium Imports', 'Previously donated', 'Sent request']]),
+const TRACKER = [['Outreach Owner', 'Outreach Status', 'Region', 'Entity Name', 'Contact First Name', 'Contact Last Name', 'Entity Type', 'Relationship', 'Email', 'Notes'],
+  ['Alex', 'No request sent', 'Oregon', 'Willamette Valley Vineyards', 'Ann', 'Lee', 'Winery', 'Previously donated', 'ann@wvv.example', '']];
+
+// ===== 1. fresh setup
+let sheets = { Overview: makeSheet('Overview', [['x']]), TRACKER: makeSheet('TRACKER', TRACKER) };
+let c = load(sheets);
+c.setupTabs();
+assert.strictEqual(J(c._.order.slice(0, 2)), J(['README', 'Leads']));
+const H = c.LEAD_HEADERS;
+assert.strictEqual(H.length, 25);
+assert.strictEqual(J(sheets.Leads._data[0].slice(0, 10)), J(TRACKER[0]), 'Leads A–J must match TRACKER');
+const promptMd = fs.readFileSync(__dirname + '/../../prompts/search_prompt.md', 'utf8').match(/```text\n([\s\S]*?)\n```/)[1];
+assert.strictEqual(c.SEARCH_PROMPT, promptMd, 'README prompt and prompts/search_prompt.md drifted apart');
+assert(sheets.README._data.some(r => r[1] === c.SEARCH_PROMPT));
+assert.strictEqual(c.SEARCH_PROMPT.match(/^\d+ /gm).length, 16, 'prompt must list 16 columns');
+assert.strictEqual(c.PASTE_HEADERS.length, 16);
+
+// ===== 2. paste three rows (as an AI table would arrive) -> drafts + duplicate flags
+const L = sheets.Leads;
+const paste = [
+  ['Sam', 'No request sent', 'Willamette Valley', 'Domaine Example', 'Jane', 'Doe', 'Winery', 'New lead', 'jane@domex.example', '', 'Northeast Sales Manager', 'Published', 'https://domex.example', 'Dundee Hills Pinot Noir', 'Your Dundee Hills Pinot Noir was named a top Oregon red this year.', 'https://domex.example/team'],
+  ['Sam', 'No request sent', 'Oregon', 'Willamette Valley Vineyards, Inc.', 'Bob', 'Ray', 'Winery', 'New lead', 'bob@wvv.example', '', 'Marketing Director', 'Guessed', 'https://wvv.example', '', '', 'https://wvv.example/about'],
+  ['Sam', 'No request sent', 'Oregon', 'Another Name', 'Janet', 'Doe', 'Importer', 'New lead', 'jane@domex.example', '', 'Buyer', 'Published', '', '', '', ''],
+];
+L.getRange(2, 1, 3, 16).setValues(paste);
+c.onEdit({ range: L.getRange(2, 1, 3, 16) });
+const row = n => c.rowObj_(L._data[n - 1]);
+const r2 = row(2), r3 = row(3), r4 = row(4);
+assert.strictEqual(r2['Template'], 'A');
+assert.strictEqual(r2['Draft Subject'], 'Dundee Hills Pinot Noir in front of 300 MIT students – March 4, 2027');
+assert(r2['Draft Body'].startsWith('Hi Jane,') && r2['Draft Body'].includes('Your Dundee Hills Pinot Noir was named'));
+assert(r2['Draft Body'].includes("My name is Sam, and I'm [[Your role]]") && r2['Draft Body'].includes('Best,\nSam\n\n[[Your full name]] | [[Your role]]'));
+assert(r2['Draft Body'].includes('a real showcase for Domaine Example'));
+assert(!/\{\{/.test(r2['Draft Body'] + r2['Follow-up Body']), 'raw placeholders left');
+assert.strictEqual(r2['Follow-up Subject'], 'Re: ' + r2['Draft Subject']);
+assert(r2['Follow-up Body'].includes('Following up in case my note got buried'));
+assert.strictEqual(r2['Notes'], '');
+assert(r3['Draft Body'].includes('[[1–2 sentences showing you know their wines]]'));            // empty hook -> placeholder
+assert.strictEqual(r3['Notes'], 'Already in TRACKER (same company).');
+assert.strictEqual(L._bg['3,4'], '#fde2e1');
+assert.strictEqual(r4['Notes'], 'Already in Leads row 2.');
+const before = r2['Draft Body'];
+c.onEdit({ range: L.getRange(2, 1, 1, 16) });                                                        // re-edit: no redraft
+assert.strictEqual(row(2)['Draft Body'], before);
+
+// ===== 3. status tracking
+L.getRange(2, 2).setValue('Sent request');
+c.onEdit({ range: L.getRange(2, 2) });
+const s2 = row(2), today = new Date(); today.setHours(0, 0, 0, 0);
+assert.strictEqual(s2['Date Sent'].getTime(), today.getTime());
+assert.strictEqual((s2['Next Follow-up'] - s2['Date Sent']) / 86400000, 7);
+assert(/: Sent first email$/.test(s2['Conversation Log']));
+c.onEdit({ range: L.getRange(2, 2) });                                                               // same day twice: one log line
+assert.strictEqual(row(2)['Conversation Log'].split('\n').length, 1);
+
+// ===== 4. log a reply
+c._.ss.setActiveSheet(L); L._active = L.getRange(2, 1);
+c._.setPrompt('Interested, asked how many bottles');
+c.logReply();
+const s3 = row(2);
+assert.strictEqual(s3['Outreach Status'], 'In conversation');
+assert.strictEqual(s3['Next Follow-up'], '');
+assert.strictEqual(s3['Last Reply'].getTime(), today.getTime());
+assert(s3['Conversation Log'].endsWith('Reply: Interested, asked how many bottles'));
+
+// ===== 5. README edits drive drafts; Template C on redraft
+const rm = sheets.README._data;
+rm.find(r => r[0] === 'event_date')[1] = 'Friday, March 5, 2027';
+rm.find(r => r[0] === 'sender_role')[1] = 'Sponsorships Lead';
+L.getRange(3, c.col_('Template')).setValue('C');
+L._active = L.getRange(2, 1, 2, 1);
+c.redraftSelected();
+assert(row(2)['Draft Body'].includes('Friday, March 5, 2027') && row(2)['Draft Body'].includes("I'm Sponsorships Lead"));
+assert(row(3)['Draft Body'].startsWith('Hi Bob,\n\nThank you again for supporting'));
+
+// ===== 6. migration from the v1 agent tabs
+sheets = {
+  Overview: makeSheet('Overview', [['x']]),
+  Senders: makeSheet('Senders', [['Officer']]),
+  'Agent Inputs': makeSheet('Agent Inputs', [['Run?', 'What to research'], [false, 'Willamette Valley']]),
+  'Agent Leads': makeSheet('Agent Leads', [['Outreach Owner', 'Outreach Status']]),
+  Template: makeSheet('Template', [['Version', 'Use for', 'Subject', 'Body'], ['A', 'x', 'Custom subject {{wine_or_brand}}', 'Custom body {{personal_hook}}'], ['SIGNATURE', '', '', 'old sig']]),
+  'Event Facts': makeSheet('Event Facts', [['Placeholder', 'Value', 'Note'], ['venue', 'Walker Memorial', '']]),
+  'Agent Log': makeSheet('Agent Log', [['Time', 'Job', 'Level', 'Message'], ['2026-12-01', 'e9e', 'error', 'Invalid user key']]),
+  'Agent Read Me': makeSheet('Agent Read Me', [['How to use']]),
+  TRACKER: makeSheet('TRACKER', TRACKER),
 };
-let calls = [];
-const replies = [];
-const ctx = load(sheets, (url, opt) => {
-  const msg = JSON.parse(JSON.parse(opt.payload).message); calls.push({ url, msg, auth: opt.headers && opt.headers.Authorization });
-  const r = replies.shift();
-  return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ response: JSON.stringify(r) }) };
-});
-ctx.props.MARITIME_KEY = 'mk_test'; ctx.props.AGENT_ID = 'agent-1'; ctx.props.APP_SECRET = 's3';
-
-// setup
-ctx.setupTabs();
-for (const t of ['Agent Inputs', 'Agent Leads', 'Template', 'Event Facts', 'Senders', 'Agent Log', 'Agent Read Me']) assert(sheets[t], 'missing tab ' + t);
-assert.strictEqual(sheets['Template']._data.length, 6);
-assert.strictEqual(sheets['Event Facts']._data.length, 8);
-sheets['Senders']._data.push(['Sam', 'Sam Officer', 'Sam', 'Co-President', 'MBA Candidate', 'a@x.edu', '']);
-
-// known data
-const k = ctx.knownData_();
-assert.strictEqual(JSON.stringify(k.names.sort()), JSON.stringify(['Croatia Premium Imports', 'Ideal Wine & Spirits', "Stag's Leap", 'Verdant', 'Willamette Valley Vineyards']));
-assert.strictEqual(JSON.stringify(k.declined), JSON.stringify(["Stag's Leap"]));
-assert.strictEqual(JSON.stringify(k.warm.sort()), JSON.stringify(['Croatia Premium Imports', 'Ideal Wine & Spirits', 'Verdant']));
-assert(k.emails.includes('rs@verdant.example'));
-
-// run now
-sheets['Agent Inputs']._data.push([true, 'Paso Robles', 'Region', 'Sam', '', '', '', '']);
-sheets['Agent Inputs']._data.push([false, 'Not ticked', 'Wine', '', '', '', '', '']);
-replies.push({ ok: true, job_id: 'job1' });
-ctx.runNow();
-assert.strictEqual(calls[0].url, 'https://api.maritime.sh/api/agents/agent-1/chat');
-assert.strictEqual(calls[0].auth, 'Bearer mk_test');
-assert.strictEqual(calls[0].msg.cmd, 'run'); assert.strictEqual(calls[0].msg.secret, 's3');
-assert.strictEqual(JSON.stringify(calls[0].msg.job.inputs.map(i => i.query)), JSON.stringify(['Paso Robles']));
-assert.strictEqual(sheets['Agent Inputs']._data[1][5], 'Queued');
-assert.strictEqual(ctx.triggers.length, 1);
-
-// results: page 1 (running), then epoch restart, then done
-const lead = { input_row: 2, officer: 'Sam', sponsor_name: 'Halter Ranch', org_type: 'Vineyard', first_name: 'Jane',
-  last_name: 'Doe', title: 'NE Sales', email: 'jane@halterranch.com', email_confidence: 'Published', template_version: 'A',
-  personal_hook: 'Your Paso Syrah stood out.', wine_or_brand: 'Halter Ranch Syrah', region: 'Paso Robles', run_date: '2026-12-01' };
-replies.push({ ok: true, status: 'running', epoch: 0, leads: [lead], lead_cursor: 1, more: false, log: [{ t: '2026-12-01T00:00:00Z', level: 'info', msg: 'researching' }], log_cursor: 1, done_rows: [] });
-ctx.checkResults();
-assert.strictEqual(sheets['Agent Leads']._data.length, 2);
-assert.strictEqual(sheets['Agent Inputs']._data[1][5], 'Running');
-replies.push({ ok: true, status: 'done', epoch: 1, leads: [], lead_cursor: 0, more: false, log: [], log_cursor: 0, done_rows: [] });
-replies.push({ ok: true, status: 'done', epoch: 1, leads: [lead], lead_cursor: 1, more: false, log: [], log_cursor: 0, done_rows: [{ row: 2, leads: 1, error: '' }] });
-ctx.checkResults();
-assert.strictEqual(sheets['Agent Leads']._data.length, 2, 'duplicate lead after restart must not be re-added');
-assert.strictEqual(sheets['Agent Inputs']._data[1][5], 'Done: 1 lead(s)');
-assert.strictEqual(sheets['Agent Inputs']._data[1][0], false);
-assert.strictEqual(ctx.triggers.length, 0, 'poll trigger removed when no jobs open');
-
-// draft
-const row = sheets['Agent Leads']._data[1];
-const H = ctx.LEAD_HEADERS;
-const body = row[H.indexOf('Draft Body')], subj = row[H.indexOf('Draft Subject')];
-assert.strictEqual(subj, 'Halter Ranch Syrah in front of 300 MIT students – March 4, 2027');
-assert(body.startsWith('Hi Jane,'));
-assert(body.includes("I'm Co-President of the MIT Sloan Wine Club"));
-assert(body.includes('Your Paso Syrah stood out.'));
-assert(body.includes('a real showcase for Halter Ranch'));
-assert(body.includes('Sam Officer | Co-President, MIT Sloan Wine Club'));
-assert(!/confirm|deliver/i.test(body), 'no timeline/logistics in the pitch');
-assert(body.includes('set up a quick call in the next week'));
-// an officer with no Senders row gets readable placeholders, and no stray phone placeholder
-const d2 = ctx.renderDraft_(lead, 'Nobody', ctx.draftContext_());
-assert(d2.body.includes("I'm [[Your role]] of the MIT Sloan Wine Club") && d2.body.includes('[[Your full name]] | [[Your role]]'));
-assert(!/sender_phone_line|\[\[sender_/.test(d2.body), d2.body.slice(-200));
-assert(!/\{\{/.test(body), 'no raw placeholders left: ' + (body.match(/\{\{[^}]+\}\}/g) || []));
-assert.strictEqual(row[1], 'No request sent');
-assert.strictEqual(row[H.indexOf('Entity Name')], 'Halter Ranch'); assert.strictEqual(row[H.indexOf('Email')], 'jane@halterranch.com');
-assert.strictEqual(row[H.indexOf('Entity Type')], 'Winery'); assert.strictEqual(row[H.indexOf('Outreach Owner')], 'Sam');
-// connect agent via pasted code
-ctx.SpreadsheetApp.getUi = () => ({ alert: m => ctx._alerts.push(m), prompt: () => ({ getSelectedButton: () => 'OK', getResponseText: () => ' agent-2|mk_abc|sec9 ' }),
-  Button: { OK: 'OK' }, ButtonSet: { OK_CANCEL: 1 } });
-replies.push({ ok: true, models: ['parley'], parley_spend_usd: 0, parley_cap_usd: 8, model_check: { parley: 'HTTP 401: Invalid user key' } });
-ctx.connectAgent();
-assert.strictEqual(ctx.props.AGENT_ID, 'agent-2'); assert.strictEqual(ctx.props.MARITIME_KEY, 'mk_abc'); assert.strictEqual(ctx.props.APP_SECRET, 'sec9');
-assert(/key does not work/.test(ctx._alerts.pop()), 'bad key must be reported');
-// read me carries generic templates with placeholders, no raw {{ }}
-const rmText = sheets['Agent Read Me']._data.map(r => r[0]).join('\n');
-assert(rmText.includes('--- A: Winery, importer or distributor (cold) ---'));
-assert(rmText.includes('Hi [[Recipient first name]],') && rmText.includes('[[Your full name]] | [[Your role]], MIT Sloan Wine Club'));
-assert(rmText.includes('Thursday, March 4, 2027') && rmText.includes('--- C:') && rmText.includes('--- D:'));
-assert(!/\{\{/.test(rmText), 'raw placeholder in read me');
-// connect to a non-Maritime host by URL: no Authorization header, secret in body
-ctx.SpreadsheetApp.getUi = () => ({ alert: m => ctx._alerts.push(m), prompt: () => ({ getSelectedButton: () => 'OK', getResponseText: () => 'https://wine.example.com/chat|0123456789abcdef0123' }),
-  Button: { OK: 'OK' }, ButtonSet: { OK_CANCEL: 1 } });
-replies.push({ ok: true, models: ['openrouter'], parley_spend_usd: 0, parley_cap_usd: 8, model_check: { openrouter: 'ok' } });
-calls = [];
-ctx.connectAgent();
-assert.strictEqual(calls[0].url, 'https://wine.example.com/chat'); assert.strictEqual(calls[0].auth, undefined);
-assert.strictEqual(calls[0].msg.secret, '0123456789abcdef0123'); assert.strictEqual(ctx.props.AGENT_ID, undefined);
-assert(/Connected and working/.test(ctx._alerts.pop()));
-console.log('apps script harness: all checks passed');
+c = load(sheets);
+c._.props.MARITIME_KEY = 'mk_x'; c._.props.APP_SECRET = 's'; c._.triggers.push({ getHandlerFunction: () => 'checkResults' });
+c.migrateFromV1();
+assert.strictEqual(J(c._.order), J(['README', 'Leads', 'Overview', 'TRACKER', 'Archive (old agent)']));
+const arch = sheets['Archive (old agent)']._data.map(r => r.join(' | ')).join('\n');
+assert(arch.includes('— Agent Inputs —') && arch.includes('Willamette Valley') && arch.includes('Invalid user key'));
+const rmv = sheets.README._data;
+assert.strictEqual(rmv.find(r => r[0] === 'venue')[1], 'Walker Memorial', 'edited facts kept');
+assert.strictEqual(rmv.find(r => r[0] === 'A')[2], 'Custom subject {{wine_or_brand}}', 'edited template kept');
+assert.notStrictEqual(rmv.find(r => r[0] === 'SIGNATURE')[3], 'old sig', 'signature replaced with generic one');
+assert.strictEqual(J(Object.keys(c._.props)), J([]));
+assert.strictEqual(c._.triggers.length, 0);
+console.log('apps script v2 harness: all checks passed');

@@ -1,429 +1,371 @@
 /**
- * Wine Agent – Google Sheets side of wine-sponsor-scout.
+ * Wine Club Outreach (v2) – Google Sheets script. No AI, no server, no keys.
  *
- * Adds a "Wine Agent" menu to the tracker. Teammates only ever use the menu:
- *   Run now            – send ticked rows on "Agent Inputs" to the agent (on Maritime)
- *   Check results now  – pull finished leads into "Agent Leads" (also runs by itself every 5 min while a job is open)
- *   Redraft selected   – re-render the draft email for selected Agent Leads rows (e.g. after changing Outreach Owner)
- * Admin only (once): "Set up agent tabs" and "Connect agent" (stores MARITIME_KEY + AGENT_ID + APP_SECRET for a Maritime
- *   host, or AGENT_URL + APP_SECRET for any other host such as Render, Fly.io or a VM). See SETUP.md.
+ * How it works:
+ *   1. Officers copy the universal search prompt from the README tab into their own Claude/ChatGPT.
+ *   2. They paste the rows it returns into the Leads tab (column A of the first empty row).
+ *   3. This script immediately drafts a first email and a follow-up for each new row, and flags
+ *      anyone already in TRACKER or Leads.
+ *   4. Changing Outreach Status tracks the conversation: "Sent request" stamps Date Sent and a follow-up
+ *      date 7 days later (highlighted when due); "In conversation" stamps Last Reply.
  *
- * The agent never sends email and this script never edits any tab except the agent's own tabs.
- * No personal data lives in this file: officers' details go on the Senders tab.
+ * It only writes to the README, Leads and Archive tabs. It never sends email.
+ * The previous AI-agent version lives in apps_script/legacy/Code_v1_agent.gs.
  */
 
-var TAB = {
-  inputs: 'Agent Inputs', leads: 'Agent Leads', template: 'Template', facts: 'Event Facts',
-  senders: 'Senders', log: 'Agent Log', readme: 'Agent Read Me'
-};
-var AGENT_TABS = Object.keys(TAB).map(function (k) { return TAB[k]; });
-var API = 'https://api.maritime.sh/api/agents/';
-// Values used on the team's TRACKER tab
-var STATUS_LIST = ['No request sent', 'Sent request', 'Confirmed donation', 'Rejected request'];
+var TAB = { readme: 'README', leads: 'Leads', archive: 'Archive (old agent)', tracker: 'TRACKER' };
+var STATUS_LIST = ['No request sent', 'Sent request', 'In conversation', 'Confirmed donation', 'Rejected request'];
 var ENTITY_TYPES = ['Winery', 'Importer', 'Distributor', 'Wholesaler', 'Association', 'Retail', 'Consultant', 'School', 'Other'];
-var ENTITY_TYPE_OF = { Vineyard: 'Winery', Importer: 'Importer', Distributor: 'Distributor', Association: 'Association',
-  Retailer: 'Retail', Other: 'Other' };
-var KINDS = ['Region', 'Varietal', 'Theme'];
+var FOLLOW_UP_DAYS = 7;
 
-var INPUT_HEADERS = ['Run?', 'What to research (a region, varietal or theme)', 'Kind', 'Officer', 'Notes for the agent',
-  'Status (agent)', 'Job', 'Last run'];
-// First 10 columns match the team's TRACKER tab (A:J) so a vetted row can be copied straight across.
-var LEAD_HEADERS = ['Outreach Owner', 'Outreach Status', 'Region', 'Entity Name', 'Contact First Name', 'Contact Last Name',
+// Columns 1–16 are exactly what the search prompt returns; 1–10 also match the TRACKER tab (A:J).
+var PASTE_HEADERS = ['Outreach Owner', 'Outreach Status', 'Region', 'Entity Name', 'Contact First Name', 'Contact Last Name',
   'Entity Type', 'Relationship', 'Email', 'Notes',
-  'Contact Title', 'Email Confidence', 'Email Source', 'Website', 'Primary Wine Type(s)', 'Company Background',
-  'Why This Target', 'Template', 'Personal Hook', 'Wine / Brand', 'Portfolio Suggestion', 'Draft Subject', 'Draft Body',
-  'Sources', 'Input Row', 'Run Date'];
-var LEAD_KEYS = ['officer', '', 'region', 'sponsor_name', 'first_name', 'last_name', '', '', 'email', '',
-  'title', 'email_confidence', 'email_source', 'website', 'wine_types', 'background',
-  'why', 'template_version', 'personal_hook', 'wine_or_brand', 'portfolio_suggestion', '', '',
-  'sources', 'input_row', 'run_date'];
-function col_(h) { return LEAD_HEADERS.indexOf(h); }
+  'Contact Title', 'Email Confidence', 'Website', 'Wine / Brand to feature', 'Personal Hook', 'Sources'];
+var SCRIPT_HEADERS = ['Template', 'Draft Subject', 'Draft Body', 'Follow-up Subject', 'Follow-up Body',
+  'Date Sent', 'Next Follow-up', 'Last Reply', 'Conversation Log'];
+var LEAD_HEADERS = PASTE_HEADERS.concat(SCRIPT_HEADERS);
+function col_(h) { return LEAD_HEADERS.indexOf(h) + 1; }   // 1-based column number
 
-// ---------------------------------------------------------------- menu
+// ---------------------------------------------------------------- menu + triggers
 
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('Wine Agent')
-    .addItem('Run now', 'runNow')
-    .addItem('Check results now', 'checkResults')
-    .addItem('Redraft selected leads', 'redraftSelected')
+  SpreadsheetApp.getUi().createMenu('Wine Club')
+    .addItem('Create drafts for new leads', 'draftNewLeads')
+    .addItem('Redraft selected rows', 'redraftSelected')
+    .addItem('Log a reply on selected row', 'logReply')
     .addSeparator()
-    .addItem('Test connection', 'testConnection')
-    .addItem('Set up agent tabs (admin, once)', 'setupTabs')
-    .addItem('Connect agent (admin, once)', 'connectAgent')
-    .addItem('Reset Template, Event Facts + Read Me to defaults (admin)', 'resetTemplates')
+    .addItem('Set up / repair tabs (admin)', 'setupTabs')
+    .addItem('Migrate from the old agent tabs (admin, once)', 'migrateFromV1')
     .addToUi();
 }
 
-function props_() { return PropertiesService.getScriptProperties(); }
 function ss_() { return SpreadsheetApp.getActive(); }
-function toast_(msg) { ss_().toast(msg, 'Wine Agent', 8); }
+function toast_(m) { ss_().toast(m, 'Wine Club', 6); }
 
-// ---------------------------------------------------------------- agent calls
-
-function callAgent_(cmd) {
-  var p = props_();
-  var url = p.getProperty('AGENT_URL');                       // any host: POST straight to the app
-  var key = p.getProperty('MARITIME_KEY'), agent = p.getProperty('AGENT_ID');
-  if (!url && !(key && agent)) throw new Error('Admin setup missing: run Wine Agent ▸ Connect agent (see SETUP.md).');
-  cmd.secret = p.getProperty('APP_SECRET') || '';
-  var opts = { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    payload: JSON.stringify({ message: JSON.stringify(cmd) }) };
-  if (!url) opts.headers = { Authorization: 'Bearer ' + key };
-  var res = UrlFetchApp.fetch(url || API + agent + '/chat', opts);
-  var code = res.getResponseCode(), body = res.getContentText();
-  if (code >= 300) throw new Error('Maritime returned HTTP ' + code + ': ' + body.slice(0, 200));
-  var outer = JSON.parse(body);
-  if (typeof outer.response !== 'string') {
-    throw new Error('The agent is still waking up. Wait a minute and try again. (' + body.slice(0, 120) + ')');
-  }
-  var reply = JSON.parse(outer.response);
-  if (!reply.ok) throw new Error('Agent: ' + reply.error);
-  return reply;
+// Simple trigger: runs on every edit, including pastes. Only acts on the Leads tab.
+function onEdit(e) {
+  if (!e || !e.range) return;
+  var sh = e.range.getSheet();
+  if (sh.getName() !== TAB.leads) return;
+  var first = Math.max(e.range.getRow(), 2), last = e.range.getLastRow();
+  if (last < first) return;
+  var c1 = e.range.getColumn(), c2 = e.range.getLastColumn();
+  if (c1 <= col_('Outreach Status') && c2 >= col_('Outreach Status')) trackStatus_(sh, first, last);
+  if (c1 <= col_('Sources')) draftRows_(sh, first, last, false);
 }
 
-// Admin pastes a one-line connection code:
-//   Maritime host:  AGENT_ID|MARITIME_KEY|APP_SECRET   (bin/admin-setup.sh puts it on the clipboard)
-//   any other host: https://your-app.example.com|APP_SECRET
-function connectAgent() {
-  var ui = SpreadsheetApp.getUi();
-  var r = ui.prompt('Connect the Wine Agent', 'Paste the connection code (see SETUP.md):', ui.ButtonSet.OK_CANCEL);
-  if (r.getSelectedButton() !== ui.Button.OK) return;
-  var parts = String(r.getResponseText()).trim().split('|');
-  if (parts.length === 2 && /^https:\/\//.test(parts[0]) && parts[1].length >= 16) {
-    props_().setProperties({ AGENT_URL: parts[0], APP_SECRET: parts[1] });
-    props_().deleteProperty('MARITIME_KEY'); props_().deleteProperty('AGENT_ID');
-  } else if (parts.length === 3 && parts[1].indexOf('mk_') === 0) {
-    props_().setProperties({ AGENT_ID: parts[0], MARITIME_KEY: parts[1], APP_SECRET: parts[2] });
-    props_().deleteProperty('AGENT_URL');
-  } else {
-    return ui.alert('That does not look like a connection code. Expected AGENT_ID|mk_…|SECRET (Maritime) or https://…|SECRET (other hosts).');
-  }
-  testConnection();
-}
+// ---------------------------------------------------------------- drafting
 
-function testConnection() {
-  try {
-    var r = callAgent_({ cmd: 'ping', check: true });
-    var mc = r.model_check || {}, names = Object.keys(mc);
-    var bad = names.filter(function (n) { return mc[n] !== 'ok'; });
-    var msg = !names.length ? 'Connected, but NO model key is set – ask the admin.'
-      : bad.length === names.length ? 'Connected, but the model key does not work: ' + bad.map(function (n) { return n + ' (' + mc[n] + ')'; }).join('; ') + ' – ask the admin.'
-      : 'Connected and working. Models OK: ' + names.filter(function (n) { return mc[n] === 'ok'; }).join(', ') +
-        (bad.length ? ' (not working: ' + bad.join(', ') + ')' : '') + '. Parley spend $' + r.parley_spend_usd + ' of $' + r.parley_cap_usd + '.';
-    SpreadsheetApp.getUi().alert(msg);
-  } catch (e) { SpreadsheetApp.getUi().alert(String(e.message || e)); }
-}
-
-// ---------------------------------------------------------------- run
-
-function runNow() {
-  var sh = ss_().getSheetByName(TAB.inputs);
-  if (!sh) return SpreadsheetApp.getUi().alert('Ask the admin to run "Set up agent tabs" first.');
-  var values = sh.getDataRange().getValues(), inputs = [];
-  for (var r = 1; r < values.length; r++) {
-    var v = values[r];
-    if (v[0] === true && String(v[1]).trim() && !/^(Running|Queued)/.test(v[5])) {
-      inputs.push({ row: r + 1, query: String(v[1]).trim(), kind: KINDS.indexOf(v[2]) >= 0 ? v[2] : 'Region', officer: v[3] || '', notes: v[4] || '' });
-    }
-  }
-  if (!inputs.length) return toast_('Tick "Run?" on at least one row of ' + TAB.inputs + ' first.');
-  var known = knownData_();
-  var spec = { inputs: inputs, known: { names: known.names, emails: known.emails }, warm: known.warm,
-    declined: known.declined, client_token: Utilities.getUuid() };
-  var reply;
-  try { reply = callAgent_({ cmd: 'run', job: spec }); }
-  catch (e) { return SpreadsheetApp.getUi().alert(String(e.message || e)); }
-  inputs.forEach(function (i) {
-    sh.getRange(i.row, 6, 1, 3).setValues([['Queued', reply.job_id, new Date()]]);
-  });
-  var jobs = openJobs_(); jobs[reply.job_id] = { lead: 0, log: 0, epoch: 0 }; saveJobs_(jobs);
-  ensureTrigger_();
-  log_(reply.job_id, 'info', 'Started ' + inputs.length + ' row(s) by ' + (Session.getActiveUser().getEmail() || 'a teammate'));
-  toast_('Started. New leads appear on "' + TAB.leads + '" in about 5–15 minutes.');
-}
-
-// Everything already in the tracker, so the agent skips it. Reads every tab except the agent's own.
-function knownData_() {
-  var names = {}, emails = {}, warm = {}, declined = {};
-  var emailRe = /[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-  ss_().getSheets().forEach(function (sh) {
-    var isLeads = sh.getName() === TAB.leads;
-    if (AGENT_TABS.indexOf(sh.getName()) >= 0 && !isLeads) return;
-    var v = sh.getDataRange().getDisplayValues();
-    var hr = -1, nameCol = -1;
-    for (var r = 0; r < Math.min(4, v.length) && hr < 0; r++) {
-      for (var c = 0; c < v[r].length; c++) {
-        if (/^(sponsor name|entity name|organization|organisation|producer|company)$/i.test(String(v[r][c]).trim())) { hr = r; nameCol = c; break; }
-      }
-    }
-    for (var r2 = Math.max(hr + 1, 0); r2 < v.length; r2++) {
-      var row = v[r2], text = row.join(' ');
-      (text.match(emailRe) || []).forEach(function (e) { emails[e.toLowerCase()] = 1; });
-      if (nameCol < 0) continue;
-      var name = String(row[nameCol]).trim();
-      if (!name) continue;
-      names[name] = 1;
-      if (/rejected|declined/i.test(text)) declined[name] = 1;
-      else if (/donated|confirmed donation|soft commitment|verbal|sponsorship arrived|active buying partnership/i.test(text)) warm[name] = 1;
-    }
-  });
-  return { names: Object.keys(names), emails: Object.keys(emails), warm: Object.keys(warm), declined: Object.keys(declined) };
-}
-
-// ---------------------------------------------------------------- results
-
-function openJobs_() { return JSON.parse(props_().getProperty('OPEN_JOBS') || '{}'); }
-function saveJobs_(j) { props_().setProperty('OPEN_JOBS', JSON.stringify(j)); }
-
-function ensureTrigger_() {
-  var exists = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'checkResults'; });
-  if (!exists) ScriptApp.newTrigger('checkResults').timeBased().everyMinutes(5).create();
-}
-
-function dropTrigger_() {
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'checkResults') ScriptApp.deleteTrigger(t);
-  });
-}
-
-function checkResults() {
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(20000)) return;
-  try {
-    var jobs = openJobs_(), ids = Object.keys(jobs);
-    if (!ids.length) { dropTrigger_(); return; }
-    var leadsSh = ss_().getSheetByName(TAB.leads), inSh = ss_().getSheetByName(TAB.inputs);
-    var ctx = draftContext_(), added = 0;
-    ids.forEach(function (id) {
-      var cur = jobs[id], r;
-      try {
-        for (var page = 0; page < 40; page++) {
-          r = callAgent_({ cmd: 'results', job_id: id, lead_cursor: cur.lead, log_cursor: cur.log });
-          if ((r.epoch || 0) !== cur.epoch) {   // agent rebooted and restarted the job: read it again from the top
-            cur.epoch = r.epoch || 0; cur.lead = 0; cur.log = 0; continue;
-          }
-          added += appendLeads_(leadsSh, r.leads, ctx);
-          r.log.forEach(function (l) { log_(id, l.level, l.msg, l.t); });
-          cur.lead = r.lead_cursor; cur.log = r.log_cursor;
-          if (!r.more) break;
-        }
-      } catch (e) { log_(id, 'error', 'Could not reach the agent: ' + (e.message || e)); return; }
-      var running = r.status === 'running' || r.status === 'queued';
-      markInputs_(inSh, id, r, running);
-      if (!running) delete jobs[id];
-    });
-    saveJobs_(jobs);
-    if (!Object.keys(jobs).length) dropTrigger_();
-    if (added) toast_(added + ' new lead(s) added to "' + TAB.leads + '".');
-  } finally { lock.releaseLock(); }
-}
-
-function markInputs_(sh, id, r, running) {
-  var v = sh.getDataRange().getValues(), done = {};
-  (r.done_rows || []).forEach(function (d) { done[d.row] = d; });
-  for (var i = 1; i < v.length; i++) {
-    if (String(v[i][6]) !== id) continue;
-    var row = i + 1;
-    if (done[row] !== undefined) {
-      sh.getRange(row, 1).setValue(false);
-      sh.getRange(row, 6).setValue(done[row].error ? 'Error – see Agent Log' : 'Done: ' + done[row].leads + ' lead(s)');
-    } else if (running) {
-      sh.getRange(row, 6).setValue('Running');
-    } else {
-      sh.getRange(row, 6).setValue(r.status === 'error' ? 'Error – see Agent Log' : 'Done: 0 lead(s)');
-      sh.getRange(row, 1).setValue(false);
-    }
-  }
-}
-
-function appendLeads_(sh, leads, ctx) {
-  if (!leads || !leads.length) return 0;
-  var existing = {};
-  sh.getDataRange().getValues().slice(1).forEach(function (row) {
-    existing[(String(row[col_('Entity Name')]) + '|' + String(row[col_('Email')])).toLowerCase()] = 1;
-  });
-  var rows = [];
-  leads.forEach(function (l) {
-    var k = (l.sponsor_name + '|' + l.email).toLowerCase();
-    if (existing[k]) return;
-    existing[k] = 1;
-    var row = LEAD_KEYS.map(function (key) { return key ? (l[key] === undefined || l[key] === null ? '' : l[key]) : ''; });
-    row[col_('Outreach Status')] = STATUS_LIST[0];
-    row[col_('Entity Type')] = ENTITY_TYPE_OF[l.org_type] || 'Other';
-    row[col_('Relationship')] = l.template_version === 'C' ? 'Donated before (agent)' : 'New lead (agent research)';
-    row[col_('Notes')] = ['Agent ' + (l.run_date || ''), l.notes || '', l.template_version === 'Officer decision' ? 'Declined in 2026: officer to decide' : '']
-      .filter(String).join('; ');
-    var d = renderDraft_(l, l.officer, ctx);
-    row[col_('Draft Subject')] = d.subject; row[col_('Draft Body')] = d.body;
-    rows.push(row);
-  });
-  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, LEAD_HEADERS.length).setValues(rows);
-  return rows.length;
-}
-
-// ---------------------------------------------------------------- drafts
-
-function draftContext_() {
-  var t = {}, facts = {}, senders = {};
-  var ts = ss_().getSheetByName(TAB.template);
-  ts.getDataRange().getValues().slice(1).forEach(function (r) { if (r[0]) t[String(r[0]).trim()] = { subject: String(r[2]), body: String(r[3]) }; });
-  ss_().getSheetByName(TAB.facts).getDataRange().getValues().slice(1).forEach(function (r) { if (r[0]) facts[String(r[0]).trim()] = String(r[1]); });
-  var sv = ss_().getSheetByName(TAB.senders).getDataRange().getValues();
-  sv.slice(1).forEach(function (r) {
-    if (r[0]) senders[String(r[0]).trim().toLowerCase()] = { sender_full: r[1], sender_first: r[2], sender_role: r[3],
-      sender_program: r[4], sender_email: r[5], sender_phone: r[6] };
-  });
-  return { t: t, facts: facts, senders: senders };
-}
-
-function factValue_(facts, k) { return facts[k] || ''; }
-
-function renderDraft_(lead, officer, ctx) {
-  var version = lead.template_version || 'A';
-  var tpl = ctx.t[version];
-  if (!tpl) return { subject: '', body: version === 'Officer decision' ? '[[Officer decision: this contact declined in 2026]]' : '' };
-  var s = ctx.senders[String(officer || '').trim().toLowerCase()] || {};
-  var v = {};
-  Object.keys(ctx.facts).forEach(function (k) { v[k] = ctx.facts[k]; });
-  Object.keys(s).forEach(function (k) { if (s[k]) v[k] = String(s[k]); });
-  v.first_name = lead.first_name || 'there';
-  v.company = lead.sponsor_name; v.association_name = lead.sponsor_name;
-  v.wine_or_brand = lead.wine_or_brand || lead.sponsor_name; v.region = lead.region || '';
-  v.personal_hook = lead.personal_hook || ''; v.portfolio_suggestion = lead.portfolio_suggestion || '';
-  var ask = { sender_first: 'Your first name', sender_full: 'Your full name', sender_role: 'Your role',
-    sender_program: 'Your program, e.g. MBA Candidate', sender_email: 'Your email' };
-  Object.keys(ask).forEach(function (k) { if (!v[k]) v[k] = '[[' + ask[k] + ']]'; });
-  v.sender_phone_line = v.sender_phone ? ' | ' + v.sender_phone : '';
-  var cta = ctx.t.CTA ? ctx.t.CTA.body : '', sig = ctx.t.SIGNATURE ? ctx.t.SIGNATURE.body : '';
-  function fill(text) {
-    return String(text).replace('{{closing_cta}}', cta).replace('{{sender_block}}', sig)
-      .replace(/\{\{\s*([a-z_]+)\s*\}\}/g, function (m, k) { return k in v ? v[k] : '[[' + k + ']]'; });
-  }
-  return { subject: fill(tpl.subject), body: fill(tpl.body) };
+function draftNewLeads() {
+  var sh = ss_().getSheetByName(TAB.leads);
+  if (!sh || sh.getLastRow() < 2) return toast_('No leads yet. Paste rows into the Leads tab first.');
+  var n = draftRows_(sh, 2, sh.getLastRow(), false);
+  toast_(n ? 'Drafted ' + n + ' new lead(s).' : 'Every lead already has a draft.');
 }
 
 function redraftSelected() {
   var sh = ss_().getActiveSheet();
-  if (sh.getName() !== TAB.leads) return toast_('Select rows on "' + TAB.leads + '" first.');
-  var range = sh.getActiveRange(), ctx = draftContext_();
-  var hdr = LEAD_HEADERS, idx = {};
-  hdr.forEach(function (h, i) { idx[h] = i; });
-  var first = Math.max(range.getRow(), 2), last = range.getLastRow();
-  if (last < first) return;
-  var rows = sh.getRange(first, 1, last - first + 1, hdr.length).getValues();
+  if (sh.getName() !== TAB.leads) return toast_('Select rows on the Leads tab first.');
+  var r = sh.getActiveRange();
+  var n = draftRows_(sh, Math.max(r.getRow(), 2), r.getLastRow(), true);
+  toast_('Redrafted ' + n + ' row(s).');
+}
+
+// Draft rows [first, last]. Without force, only rows that have an Entity Name and no Draft Body yet.
+function draftRows_(sh, first, last, force) {
+  var ctx = readmeContext_();
+  var known = knownEntities_(sh, first, last);
+  var rows = sh.getRange(first, 1, last - first + 1, LEAD_HEADERS.length).getValues();
+  var n = 0;
   rows.forEach(function (row, i) {
-    var lead = { first_name: row[idx['Contact First Name']], sponsor_name: row[idx['Entity Name']], region: row[idx['Region']],
-      template_version: row[idx['Template']], personal_hook: row[idx['Personal Hook']],
-      wine_or_brand: row[idx['Wine / Brand']], portfolio_suggestion: row[idx['Portfolio Suggestion']] };
-    var d = renderDraft_(lead, row[idx['Outreach Owner']], ctx);
-    sh.getRange(first + i, idx['Draft Subject'] + 1, 1, 2).setValues([[d.subject, d.body]]);
+    var r = rowObj_(row);
+    if (!String(r['Entity Name']).trim()) return;
+    if (!force && String(r['Draft Body']).trim()) return;
+    var rowNum = first + i;
+    if (!r['Outreach Status']) row[col_('Outreach Status') - 1] = STATUS_LIST[0];
+    if (!r['Template']) row[col_('Template') - 1] = 'A';
+    var main = render_(row[col_('Template') - 1], r, ctx), fu = render_('D', r, ctx);
+    row[col_('Draft Subject') - 1] = main.subject; row[col_('Draft Body') - 1] = main.body;
+    row[col_('Follow-up Subject') - 1] = 'Re: ' + main.subject; row[col_('Follow-up Body') - 1] = fu.body;
+    var dupe = known(r, rowNum);
+    if (dupe && String(row[col_('Notes') - 1]).indexOf('Already in') < 0) {
+      row[col_('Notes') - 1] = ('Already in ' + dupe + '. ' + row[col_('Notes') - 1]).trim();
+    }
+    sh.getRange(rowNum, 1, 1, LEAD_HEADERS.length).setValues([row]);
+    sh.getRange(rowNum, col_('Entity Name')).setBackground(dupe ? '#fde2e1' : null);
+    n++;
   });
-  toast_('Redrafted ' + rows.length + ' row(s).');
+  return n;
 }
 
-function log_(job, level, msg, t) {
-  var sh = ss_().getSheetByName(TAB.log);
-  if (sh) sh.appendRow([t ? new Date(t) : new Date(), job, level, msg]);
+function rowObj_(row) {
+  var o = {};
+  LEAD_HEADERS.forEach(function (h, i) { o[h] = row[i] === undefined || row[i] === null ? '' : row[i]; });
+  return o;
 }
 
-// ---------------------------------------------------------------- one-time setup
+// Returns a function(rowObj, rowNum) -> 'TRACKER' | 'Leads row N' | ''
+function knownEntities_(sh, first, last) {
+  var names = {}, emails = {};
+  function norm(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|winery|wines?|vineyards?|estates?|cellars?|inc|llc)\b/g, '').trim(); }
+  var tr = ss_().getSheetByName(TAB.tracker);
+  if (tr && tr.getLastRow() > 1) {
+    var tv = tr.getDataRange().getValues(), h = tv[0].map(String);
+    var ni = h.indexOf('Entity Name'), ei = h.indexOf('Email');
+    tv.slice(1).forEach(function (r) {
+      if (ni >= 0 && r[ni]) names[norm(r[ni])] = 'TRACKER';
+      if (ei >= 0 && r[ei]) String(r[ei]).toLowerCase().split(/[\s;,<>]+/).forEach(function (e) { if (e.indexOf('@') > 0) emails[e] = 'TRACKER'; });
+    });
+  }
+  var lv = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, LEAD_HEADERS.length).getValues() : [];
+  return function (r, rowNum) {
+    var e = String(r['Email']).toLowerCase().trim(), n = norm(r['Entity Name']);
+    if (e && emails[e]) return emails[e];
+    for (var i = 0; i < lv.length; i++) {
+      var other = i + 2;
+      if (other >= rowNum) break;                                   // only earlier rows count as duplicates
+      var lo = rowObj_(lv[i]);
+      if (e && String(lo['Email']).toLowerCase().trim() === e) return 'Leads row ' + other;
+    }
+    if (n && names[n]) return names[n] + ' (same company)';
+    return '';
+  };
+}
+
+function render_(version, r, ctx) {
+  var t = ctx.templates[version] || ctx.templates.A;
+  if (!t) return { subject: '', body: '[[No template "' + version + '" on the README tab]]' };
+  var v = {};
+  Object.keys(ctx.facts).forEach(function (k) { v[k] = ctx.facts[k]; });
+  v.first_name = String(r['Contact First Name']).trim() || 'there';
+  v.company = String(r['Entity Name']).trim();
+  v.association_name = v.company;
+  v.wine_or_brand = String(r['Wine / Brand to feature']).trim() || v.company;
+  v.region = String(r['Region']).trim() || '[[Region]]';
+  v.personal_hook = String(r['Personal Hook']).trim() || '[[1–2 sentences showing you know their wines]]';
+  v.portfolio_suggestion = v.wine_or_brand;
+  v.sender_first = String(r['Outreach Owner']).trim() || '[[Your first name]]';
+  var ask = { sender_full: 'Your full name', sender_role: 'Your role', sender_program: 'Your program, e.g. MBA Candidate',
+    sender_email: 'Your email', last_year_detail: 'what they poured in 2026' };
+  Object.keys(ask).forEach(function (k) { if (!v[k]) v[k] = '[[' + ask[k] + ']]'; });
+  v.sender_phone_line = '';
+  function fill(text) {
+    return String(text).replace('{{closing_cta}}', ctx.templates.CTA ? ctx.templates.CTA.body : '')
+      .replace('{{sender_block}}', ctx.templates.SIGNATURE ? ctx.templates.SIGNATURE.body : '')
+      .replace(/\{\{\s*([a-z_]+)\s*\}\}/g, function (m, k) { return k in v ? v[k] : '[[' + k + ']]'; });
+  }
+  return { subject: fill(t.subject), body: fill(t.body) };
+}
+
+// Reads EVENT FACTS and EMAIL TEMPLATES sections from the README tab (falls back to defaults).
+function readmeContext_() {
+  var facts = {}, templates = {};
+  DEFAULT_FACTS.forEach(function (f) { facts[f[0]] = f[1]; });
+  DEFAULT_TEMPLATES.forEach(function (t) { templates[t[0]] = { subject: t[2], body: t[3] }; });
+  var sh = ss_().getSheetByName(TAB.readme);
+  if (!sh) return { facts: facts, templates: templates };
+  var v = sh.getDataRange().getValues(), mode = '';
+  for (var i = 0; i < v.length; i++) {
+    var a = String(v[i][0]).trim();
+    if (a === 'EVENT FACTS' || a === 'EMAIL TEMPLATES') { mode = a; i++; continue; }   // skip the column-header row
+    if (!a) continue;
+    if (/^[A-Z ]{6,}$/.test(a) && a !== 'CTA' && a !== 'SIGNATURE') { mode = ''; continue; }  // another section title
+    if (mode === 'EVENT FACTS') facts[a] = String(v[i][1]);
+    if (mode === 'EMAIL TEMPLATES') templates[a] = { subject: String(v[i][2]), body: String(v[i][3]) };
+  }
+  return { facts: facts, templates: templates };
+}
+
+// ---------------------------------------------------------------- conversation tracking
+
+function trackStatus_(sh, first, last) {
+  var today = new Date(); today.setHours(0, 0, 0, 0);
+  for (var r = first; r <= last; r++) {
+    var status = String(sh.getRange(r, col_('Outreach Status')).getValue());
+    if (status === 'Sent request') {
+      if (!sh.getRange(r, col_('Date Sent')).getValue()) sh.getRange(r, col_('Date Sent')).setValue(today);
+      var sent = new Date(sh.getRange(r, col_('Date Sent')).getValue());
+      sh.getRange(r, col_('Next Follow-up')).setValue(new Date(sent.getTime() + FOLLOW_UP_DAYS * 86400000));
+      appendLog_(sh, r, 'Sent first email');
+    } else if (status === 'In conversation') {
+      sh.getRange(r, col_('Last Reply')).setValue(today);
+      sh.getRange(r, col_('Next Follow-up')).setValue('');
+    } else if (status === 'Confirmed donation' || status === 'Rejected request') {
+      sh.getRange(r, col_('Next Follow-up')).setValue('');
+      appendLog_(sh, r, status);
+    }
+  }
+}
+
+function logReply() {
+  var sh = ss_().getActiveSheet();
+  if (sh.getName() !== TAB.leads) return toast_('Select a row on the Leads tab first.');
+  var r = sh.getActiveRange().getRow();
+  if (r < 2) return;
+  var ui = SpreadsheetApp.getUi();
+  var res = ui.prompt('Log a reply – ' + sh.getRange(r, col_('Entity Name')).getValue(),
+    'What did they say? (one line, e.g. "Interested, asked for bottle count")', ui.ButtonSet.OK_CANCEL);
+  if (res.getSelectedButton() !== ui.Button.OK || !res.getResponseText().trim()) return;
+  appendLog_(sh, r, 'Reply: ' + res.getResponseText().trim());
+  sh.getRange(r, col_('Outreach Status')).setValue('In conversation');
+  trackStatus_(sh, r, r);
+}
+
+function appendLog_(sh, r, text) {
+  var cell = sh.getRange(r, col_('Conversation Log'));
+  var d = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  var prev = String(cell.getValue() || '');
+  if (prev.split('\n').some(function (l) { return l === d + ': ' + text; })) return;   // no duplicate same-day lines
+  cell.setValue((prev ? prev + '\n' : '') + d + ': ' + text);
+}
+
+// ---------------------------------------------------------------- setup + migration
 
 function setupTabs() {
   var ss = ss_();
-  var senders = tab_(ss, TAB.senders, ['Officer (as in dropdowns)', 'Full name', 'First name', 'Role (e.g. Co-President)',
-    'Program (e.g. MBA Candidate)', 'Email', 'Phone (optional)']);
-  var inputs = tab_(ss, TAB.inputs, INPUT_HEADERS);
-  inputs.getRange('A2:A500').insertCheckboxes();
-  inputs.getRange('C2:C500').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(KINDS, true).build());
-  inputs.getRange('D2:D500').setDataValidation(SpreadsheetApp.newDataValidation()
-    .requireValueInRange(senders.getRange('A2:A30'), true).setAllowInvalid(true).build());
-  inputs.setColumnWidth(2, 340); inputs.setColumnWidth(5, 260);
-
-  var leads = tab_(ss, TAB.leads, LEAD_HEADERS);
-  leads.getRange('A2:A2000').setDataValidation(SpreadsheetApp.newDataValidation()
-    .requireValueInRange(senders.getRange('A2:A30'), true).setAllowInvalid(true).build());
-  leads.getRange('B2:B2000').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(STATUS_LIST, true).build());
-  leads.getRange('G2:G2000').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(ENTITY_TYPES, true).build());
-  leads.getRange('P:P').setWrap(true); leads.getRange('W:W').setWrap(true);
-  leads.setColumnWidth(16, 320); leads.setColumnWidth(23, 420);
-
-  var tpl = tab_(ss, TAB.template, ['Version', 'Use for', 'Subject', 'Body (edit freely; {{placeholders}} are filled in)']);
-  if (tpl.getLastRow() < 2) tpl.getRange(2, 1, DEFAULT_TEMPLATES.length, 4).setValues(DEFAULT_TEMPLATES);
-  tpl.getRange('D:D').setWrap(true); tpl.setColumnWidth(4, 600);
-
-  var facts = tab_(ss, TAB.facts, ['Placeholder', 'Value', 'Note']);
-  if (facts.getLastRow() < 2) facts.getRange(2, 1, DEFAULT_FACTS.length, 3).setValues(DEFAULT_FACTS);
-
-  tab_(ss, TAB.log, ['Time', 'Job', 'Level', 'Message']);
-  var rm = tab_(ss, TAB.readme, ['How to use the Wine Agent']);
-  if (rm.getLastRow() < 2) writeReadMe_(rm);
-  toast_('Agent tabs ready. Fill in "' + TAB.senders + '" and the [[ ]] values on "' + TAB.facts + '".');
-}
-
-// The templates as a general reader sees them: event facts filled in, everything person-specific as [[placeholders]].
-var GENERIC_FIELDS = {
-  first_name: 'Recipient first name', company: 'Company', association_name: 'Company', wine_or_brand: 'Wine or brand',
-  region: 'Region', personal_hook: '1–2 sentences showing you know their wines',
-  portfolio_suggestion: 'a wine from their portfolio', last_year_detail: 'what they poured in 2026',
-  sender_first: 'Your first name', sender_full: 'Your full name', sender_role: 'Your role',
-  sender_program: 'Your program, e.g. MBA Candidate', sender_email: 'Your email', sender_phone_line: ''
-};
-
-function genericTemplates_() {
-  var facts = {};
-  DEFAULT_FACTS.forEach(function (f) { facts[f[0]] = f[1]; });
-  var t = {};
-  DEFAULT_TEMPLATES.forEach(function (r) { t[r[0]] = r; });
-  function fill(text) {
-    return String(text).replace('{{closing_cta}}', CTA).replace('{{sender_block}}', SIG)
-      .replace(/\{\{\s*([a-z_]+)\s*\}\}/g, function (m, k) {
-        if (k in facts) return facts[k];
-        if (k in GENERIC_FIELDS) return GENERIC_FIELDS[k] ? '[[' + GENERIC_FIELDS[k] + ']]' : '';
-        return '[[' + k + ']]';
-      });
-  }
-  var out = ['', 'EMAIL TEMPLATES (reference copy; the agent fills these in for you. Edit the live wording on the Template tab)'];
-  ['A', 'C', 'D'].forEach(function (v) {
-    if (!t[v]) return;
-    out.push('', '--- ' + v + ': ' + t[v][1] + ' ---', 'Subject: ' + fill(t[v][2]), '');
-    fill(t[v][3]).split('\n').forEach(function (line) { out.push(line); });
+  var rm = ss.getSheetByName(TAB.readme);
+  if (!rm) { rm = ss.insertSheet(TAB.readme, 0); writeReadme_(rm, DEFAULT_FACTS, DEFAULT_TEMPLATES); }
+  var leads = ss.getSheetByName(TAB.leads) || ss.insertSheet(TAB.leads, 1);
+  leads.getRange(1, 1, 1, LEAD_HEADERS.length).setValues([LEAD_HEADERS]).setFontWeight('bold')
+    .setBackground('#7B1E3A').setFontColor('#ffffff').setWrap(true);
+  leads.getRange(1, 1, 1, PASTE_HEADERS.length).setBackground('#7B1E3A');
+  leads.getRange(1, PASTE_HEADERS.length + 1, 1, SCRIPT_HEADERS.length).setBackground('#4A4A4A');
+  leads.setFrozenRows(1);
+  var dv = function (list) { return SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(true).build(); };
+  leads.getRange(2, col_('Outreach Status'), 1999, 1).setDataValidation(dv(STATUS_LIST));
+  leads.getRange(2, col_('Entity Type'), 1999, 1).setDataValidation(dv(ENTITY_TYPES));
+  leads.getRange(2, col_('Template'), 1999, 1).setDataValidation(dv(['A', 'C']));
+  [col_('Date Sent'), col_('Next Follow-up'), col_('Last Reply')].forEach(function (c) {
+    leads.getRange(2, c, 1999, 1).setNumberFormat('yyyy-mm-dd');
   });
-  return out;
+  [col_('Personal Hook'), col_('Draft Body'), col_('Follow-up Body'), col_('Conversation Log')].forEach(function (c) {
+    leads.getRange(1, c, 2000, 1).setWrap(true); leads.setColumnWidth(c, 360);
+  });
+  var nf = col_('Next Follow-up'), st = col_('Outreach Status');
+  var letter = function (c) { return String.fromCharCode(64 + c); };   // all columns are ≤ Z
+  var rule = SpreadsheetApp.newConditionalFormatRule()
+    .whenFormulaSatisfied('=AND($' + letter(nf) + '2<>"",$' + letter(nf) + '2<=TODAY(),$' + letter(st) + '2="Sent request")')
+    .setBackground('#f8d7a8').setRanges([leads.getRange(2, nf, 1999, 1)]).build();
+  leads.setConditionalFormatRules([rule]);
+  toast_('Tabs ready. Paste search results into "' + TAB.leads + '".');
 }
 
-function writeReadMe_(rm) {
-  if (rm.getLastRow() > 1) rm.getRange(2, 1, rm.getLastRow() - 1, 1).clearContent();
-  var lines = README.concat(genericTemplates_());
-  rm.getRange(2, 1, lines.length, 1).setValues(lines.map(function (l) { return [l]; })).setWrap(true);
-  rm.setColumnWidth(1, 900);
-}
-
-function resetTemplates() {
-  var ui = SpreadsheetApp.getUi();
-  if (ui.alert('Replace the Template, Event Facts and Agent Read Me tabs with the default wording? Your edits there will be lost.',
+// One-time: turn the v1 agent tabs into v2. Keeps any edited template wording and event facts.
+function migrateFromV1() {
+  var ss = ss_(), ui = SpreadsheetApp.getUi();
+  if (ui.alert('Migrate to the new layout?',
+    'This creates README + Leads, copies Agent Inputs, Agent Log and any Agent Leads rows into an Archive tab at the end, ' +
+    'then deletes Senders, Template, Event Facts, Agent Read Me, Agent Inputs, Agent Log and Agent Leads.',
     ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
-  var ss = ss_();
-  [[TAB.template, DEFAULT_TEMPLATES, 4], [TAB.facts, DEFAULT_FACTS, 3]].forEach(function (t) {
-    var sh = ss.getSheetByName(t[0]);
-    if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).clearContent();
-    sh.getRange(2, 1, t[1].length, t[2]).setValues(t[1]);
-  });
-  writeReadMe_(ss.getSheetByName(TAB.readme));
-  toast_('Template and Event Facts reset. Use "Redraft selected leads" to refresh existing drafts.');
-}
 
-function tab_(ss, name, headers) {
-  var sh = ss.getSheetByName(name) || ss.insertSheet(name);
-  if (sh.getLastRow() > 0) sh.getRange(1, 1, 1, headers.length).setValues([headers]);   // keep headers current
-  else {
-    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold')
-      .setBackground('#7B1E3A').setFontColor('#ffffff').setWrap(true);
-    sh.setFrozenRows(1);
+  var facts = DEFAULT_FACTS, templates = DEFAULT_TEMPLATES;
+  var ef = ss.getSheetByName('Event Facts');
+  if (ef && ef.getLastRow() > 1) {
+    var keep = {}; ef.getRange(2, 1, ef.getLastRow() - 1, 3).getValues().forEach(function (r) { if (r[0]) keep[r[0]] = r; });
+    facts = DEFAULT_FACTS.map(function (d) { return keep[d[0]] ? [d[0], keep[d[0]][1], d[2]] : d; });
   }
-  return sh;
+  var tp = ss.getSheetByName('Template');
+  if (tp && tp.getLastRow() > 1) {
+    var kt = {}; tp.getRange(2, 1, tp.getLastRow() - 1, 4).getValues().forEach(function (r) { if (r[0]) kt[r[0]] = r; });
+    templates = DEFAULT_TEMPLATES.map(function (d) {
+      var k = kt[d[0]];
+      return k && d[0] !== 'SIGNATURE' ? [d[0], d[1], k[2], k[3]] : d;            // signature: new generic version
+    });
+  }
+
+  var ar = ss.getSheetByName(TAB.archive) || ss.insertSheet(TAB.archive, ss.getSheets().length);
+  ar.clear();
+  var out = [['Archive of the retired AI-agent tabs (' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd') + '). For reference only.']];
+  ['Agent Inputs', 'Agent Log', 'Agent Leads'].forEach(function (n) {
+    var sh = ss.getSheetByName(n);
+    if (!sh || sh.getLastRow() < 1) return;
+    out.push(['']); out.push(['— ' + n + ' —']);
+    sh.getDataRange().getDisplayValues().forEach(function (r) {
+      if (r.join('').trim()) out.push(r.map(String));
+    });
+  });
+  var w = Math.max.apply(null, out.map(function (r) { return r.length; }));
+  out = out.map(function (r) { while (r.length < w) r.push(''); return r; });
+  ar.getRange(1, 1, out.length, w).setValues(out);
+  ar.getRange(1, 1).setFontWeight('bold');
+
+  ['Senders', 'Template', 'Event Facts', 'Agent Read Me', 'Agent Inputs', 'Agent Log', 'Agent Leads'].forEach(function (n) {
+    var sh = ss.getSheetByName(n); if (sh) ss.deleteSheet(sh);
+  });
+  var rm = ss.getSheetByName(TAB.readme);
+  if (rm) ss.deleteSheet(rm);
+  rm = ss.insertSheet(TAB.readme, 0);
+  writeReadme_(rm, facts, templates);
+  setupTabs();
+  ss.setActiveSheet(ss.getSheetByName(TAB.archive)); ss.moveActiveSheet(ss.getSheets().length);
+  ss.setActiveSheet(rm);
+
+  var p = PropertiesService.getScriptProperties();
+  ['MARITIME_KEY', 'AGENT_ID', 'AGENT_URL', 'APP_SECRET', 'OPEN_JOBS'].forEach(function (k) { p.deleteProperty(k); });
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  toast_('Migrated. Start on the README tab.');
 }
 
-// ---------------------------------------------------------------- defaults (no personal data here)
+function writeReadme_(sh, facts, templates) {
+  var rows = [];
+  var add = function (a, b, c, d) { rows.push([a || '', b || '', c || '', d || '']); };
+  add('WINE CLUB OUTREACH – README');
+  add('HOW TO USE', '1. Copy the SEARCH PROMPT below into your own Claude or ChatGPT (web search on). Fill in the [BRACKETS].');
+  add('', '2. Copy the table it returns. On the Leads tab, click column A of the first empty row and paste (Cmd+V).');
+  add('', '3. Drafts appear on each row automatically: Draft Subject/Body, plus a Follow-up. A pink company name means it is already in TRACKER or Leads.');
+  add('', '4. Check the Sources links. Copy the draft into your own email, fill any [[brackets]], and send it yourself.');
+  add('', '5. Set Outreach Status: "Sent request" schedules a follow-up in 7 days (orange when due). Use Wine Club ▸ Log a reply for responses.');
+  add('', '6. When it is a real lead, copy columns A–J to the bottom of TRACKER (they line up).');
+  add('');
+  add('SEARCH PROMPT', SEARCH_PROMPT);
+  add('');
+  add('EVENT FACTS'); add('Placeholder', 'Value', 'Note');
+  facts.forEach(function (f) { add(f[0], f[1], f[2]); });
+  add('');
+  add('EMAIL TEMPLATES'); add('Version', 'Use for', 'Subject', 'Body (edit freely; {{placeholders}} are filled from the Leads row)');
+  templates.forEach(function (t) { add(t[0], t[1], t[2], t[3]); });
+  sh.getRange(1, 1, rows.length, 4).setValues(rows).setWrap(true).setVerticalAlignment('top');
+  sh.setColumnWidth(1, 150); sh.setColumnWidth(2, 520); sh.setColumnWidth(3, 280); sh.setColumnWidth(4, 520);
+  sh.getRange(1, 1).setFontWeight('bold').setFontSize(14);
+  rows.forEach(function (r, i) {
+    if (/^[A-Z][A-Z –-]{5,}$/.test(r[0]) && r[0] !== 'SIGNATURE') sh.getRange(i + 1, 1).setFontWeight('bold').setFontColor('#7B1E3A');
+  });
+}
+
+// ---------------------------------------------------------------- defaults (no personal data)
+
+var SEARCH_PROMPT = [
+  'You are helping the MIT Sloan Wine Club find wine sponsors for our annual tasting on Thursday, March 4, 2027 (about 300 MIT students, Cambridge, MA). Sponsors donate wine in increments of six bottles per varietal.',
+  '',
+  'FIND: [NUMBER, e.g. 10] specific people to email at wine producers, US importers or distributors connected to: [REGION, VARIETAL OR THEME, e.g. "Willamette Valley Pinot Noir"].',
+  'Prefer Northeast or New England sales managers, then marketing or brand managers, then business development, then owners or leadership. Prefer companies that already sell in Massachusetts.',
+  'Skip these organisations, which we have already contacted: [OPTIONAL: paste names, or write "none"]',
+  '',
+  'RULES',
+  '- Use real web search. Include a person only if you found their name and role on a real web page, and give that page\'s URL.',
+  '- Email: use an address published on a web page ("Published"). If the company\'s email format is clear from other published addresses, you may build one ("Guessed"). If neither applies, skip the person.',
+  '- Never invent people, emails or facts. Fewer good rows are better than many weak ones.',
+  '- The company must be a producer, importer or distributor: never an association, publication, retailer or directory.',
+  '',
+  'OUTPUT: only one code block of tab-separated rows, one row per person, with NO header row and exactly these 16 columns in this order. If a field is unknown, leave it empty but keep its tab.',
+  '1 Outreach Owner: [YOUR NAME]',
+  '2 Outreach Status: No request sent',
+  '3 Region: the wine region',
+  '4 Entity Name: the company',
+  '5 Contact First Name',
+  '6 Contact Last Name',
+  '7 Entity Type: Winery, Importer or Distributor',
+  '8 Relationship: New lead',
+  '9 Email',
+  '10 Notes: leave empty',
+  '11 Contact Title',
+  '12 Email Confidence: Published or Guessed',
+  '13 Website: the company homepage URL',
+  '14 Wine / Brand to feature: one specific wine or brand of theirs',
+  '15 Personal Hook: 1–2 factual sentences addressed to the recipient that show we know their wines (from your sources; no flattery, no invented experiences)',
+  '16 Sources: the URL(s) where you found the person and the facts, separated by spaces'
+].join('\n');
 
 var DEFAULT_FACTS = [
   ['event_date', 'Thursday, March 4, 2027', ''],
@@ -431,17 +373,17 @@ var DEFAULT_FACTS = [
   ['venue', 'the MIT campus in Cambridge, MA', 'Add the building once booked'],
   ['attendees', '~300 MIT students', ''],
   ['bottles_ask', 'donations in increments of six bottles per varietal', ''],
-  ['target_event', '2027 C-f(x) – Mar 4, 2027', 'Goes in the Target Event / Date column'],
-  ['last_year_detail', '[[what they poured in 2026]]', 'Filled by the officer for renewal emails']
+  ['sender_role', '', 'Optional: leave empty to get [[Your role]] in drafts'],
+  ['last_year_detail', '', 'Optional, for renewal (C) emails; empty = [[what they poured in 2026]]']
 ];
 
-var SIG = '{{sender_first}}\n\n{{sender_full}} | {{sender_role}}, MIT Sloan Wine Club\nMIT Sloan School of Management, {{sender_program}}\n{{sender_email}}{{sender_phone_line}}';
+var SIG = '{{sender_first}}\n\n{{sender_full}} | {{sender_role}}, MIT Sloan Wine Club\nMIT Sloan School of Management, {{sender_program}}\n{{sender_email}}';
 
 var CTA = "I'd be happy to answer any questions over email, or to set up a quick call in the next week to explore how " +
   "we can make this evening a real showcase for {{company}}, from which wines to pour to how we feature you on the night.";
 
 var DEFAULT_TEMPLATES = [
-  ['A', 'Winery, importer or distributor (cold)', '{{wine_or_brand}} in front of 300 MIT students – March 4, 2027', [
+  ['A', 'New contact (default)', '{{wine_or_brand}} in front of 300 MIT students – March 4, 2027', [
     'Hi {{first_name}},', '',
     "My name is {{sender_first}}, and I'm {{sender_role}} of the MIT Sloan Wine Club at the MIT Sloan School of Management.", '',
     '{{personal_hook}}', '',
@@ -455,34 +397,17 @@ var DEFAULT_TEMPLATES = [
     '• Brand visibility with the full audience of ~300 guests', '',
     'There is no fee to participate.', '',
     '{{closing_cta}}', '', 'Best,', '{{sender_block}}'].join('\n')],
-  ['C', "Last year's sponsor (renewal)", 'Thank you, and an invitation for March 4, 2027', [
+  ['C', "Last year's sponsor (renewal) – set Template to C", 'Thank you, and an invitation for March 4, 2027', [
     'Hi {{first_name}},', '',
     "Thank you again for supporting the MIT Sloan Wine Club's 2026 tasting. {{last_year_detail}} was a highlight for our guests.", '',
     "I'm {{sender_first}}, {{sender_role}} of the club for 2026–27, and we would love to have {{company}} back on {{event_date}}, {{event_time}}, on {{venue}}, this year for {{attendees}}.", '',
     "This year we're offering a dedicated table to any sponsor donating 24 bottles or more; smaller donations (in six-bottle increments per varietal) are poured at a shared table. We could also feature a different part of your portfolio this year: {{portfolio_suggestion}}.", '',
     '{{closing_cta}}', '', 'With thanks,', '{{sender_block}}'].join('\n')],
-  ['D', 'Follow-up (7–10 days, no reply)', 'Re: [[original subject]]', [
+  ['D', 'Follow-up (7 days, no reply) – fills the Follow-up columns', 'Re: (first email subject)', [
     'Hi {{first_name}},', '',
     "Following up in case my note got buried. We'd love to pour {{wine_or_brand}} for {{attendees}} on March 4. Even six bottles of one varietal gets you on a table, and 24 gets you your own.", '',
-    "Happy to answer any questions over email, or to find 15 minutes for a call in the next week.", '',
+    'Happy to answer any questions over email, or to find 15 minutes for a call in the next week.', '',
     "If someone else on your team handles this, I'd be grateful for a pointer.", '', 'Best,', '{{sender_first}}'].join('\n')],
-  ['CTA', 'Closing call to action (used in A, B, C)', '', CTA],
-  ['SIGNATURE', 'Sender block (from the Senders tab)', '', SIG]
-];
-
-var README = [
-  'Finds named people at wineries, importers and distributors, with their emails, and drafts a pitch for you. It never sends anything.',
-  '',
-  'ONCE: add your name, role and email on the Senders tab.',
-  '',
-  'USE IT:',
-  '1. Agent Inputs tab: type a region, varietal or theme (e.g. Willamette Valley, Saperavi, women-led wineries), pick that Kind, add your name, and tick Run?.',
-  '2. Menu Wine Agent ▸ Run now. The first time, click Allow (if Google warns you: Advanced ▸ Go to … ▸ Allow).',
-  '3. Wait 5–15 minutes. Leads appear on Agent Leads.',
-  '4. Check the Sources links, copy the draft into your own email, fill any [[brackets]], and send it yourself.',
-  '5. Set Outreach Status, then copy columns A–J to TRACKER.',
-  '',
-  'EMAIL CONFIDENCE: Published = on their website, safe to use · Pattern-inferred = built from the company\'s email format, double-check it.',
-  '',
-  'PROBLEMS: no menu = reload the page · "waking up" = wait a minute and retry · error = send your Wine Agent admin the Agent Log lines.'
+  ['CTA', 'Closing line used by A and C', '', CTA],
+  ['SIGNATURE', 'Signature used by A and C', '', SIG]
 ];
