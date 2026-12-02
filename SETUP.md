@@ -1,82 +1,27 @@
-# SETUP: your own Wine Agent, from scratch
+# SETUP
 
-Expect about 30 minutes. You'll end up with a Google Sheet your team uses through a **Wine Agent** menu, backed by your own server and your own model keys. Teammates then need only edit access to the Sheet.
+## New Sheet (or your own tracker)
 
-## What you need
+1. Open the Google Sheet. If you have a tracker tab, name it **TRACKER** and give it these columns A–J: *Outreach Owner, Outreach Status, Region, Entity Name, Contact First Name, Contact Last Name, Entity Type, Relationship, Email, Notes*. Leads are checked against it for duplicates, and good leads copy straight across.
+2. **Extensions ▸ Apps Script**. Replace `Code.gs` with this repo's `apps_script/Code.gs` and save.
+3. Reload the Sheet. A **Wine Club** menu appears.
+4. Run **Wine Club ▸ Set up / repair tabs** and click **Allow**. If Google says the app isn't verified: **Advanced ▸ Go to … ▸ Allow**. It's your own script.
+5. On the **README** tab, edit **Event Facts** (date, time, venue, audience) and **Email Templates** (club name, pitch, signature).
 
-| | Why | Cost |
-|---|---|---|
-| A GitHub account | to fork this repo | free |
-| A model key: **MIT Parley** (parley-docs.mit.edu) and/or **OpenRouter** (openrouter.ai) | the agent's AI | Parley: $10 student credit; OpenRouter free models: $0 |
-| A host for one small Docker container: **Maritime** (maritime.sh), or Render / Fly.io / Railway / any VM | runs the research | free tiers exist |
-| A Google Sheet (your team's tracker) | the team's interface | free |
+**Signed in to several Google accounts?** The permission popup can open under the wrong account and silently fail. Approve instead from the script editor: select `onOpen` and click **Run ▸ Review permissions**, using the account that owns or edits the Sheet.
 
-## 1. Fork
+**Dates:** if you type a date into Event Facts, the script writes it out in words. To be safe, start the cell with an apostrophe (`'Thursday, March 4, 2027`) so Sheets keeps it as text.
 
-Fork `AlfredYWong/wine-sponsor-scout` on GitHub, then clone your fork. If your host builds from a private repo, check that it can read it; Maritime could only read public repos when this was written.
+## Coming from the earlier AI-agent version
 
-## 2. Host the agent
+Paste the new `Code.gs`, reload, and run **Wine Club ▸ Migrate from the old agent tabs (admin, once)**. It:
+- creates README and Leads, keeping your edited template wording and event facts;
+- copies Agent Inputs, Agent Log and Agent Leads into **Archive (old agent)** at the end;
+- deletes the old agent tabs;
+- clears the old connection settings and triggers.
 
-### Option A: Maritime (the original setup)
+You can then stop or delete your hosted agent.
 
-```bash
-npm i -g maritime-cli
-```
+## Using it
 
-```bash
-maritime auth login
-```
-
-```bash
-maritime create my-wine-agent --repo https://github.com/<you>/wine-sponsor-scout --branch main --port 8080
-```
-
-Then, from the repo folder, run the helper. It asks for your keys in hidden prompts, stores them encrypted on Maritime, creates a limited Sheet key and puts a **connection code** on your clipboard:
-
-```bash
-AGENT=my-wine-agent bash bin/admin-setup.sh
-```
-
-Things to know about Maritime:
-- **Port:** it sets `PORT` itself (the app honours it).
-- **Logs:** app output isn't shown in `maritime logs`; use `maritime exec <agent-id> --body-json '{"command":"…"}'` to look inside.
-- **Redeploying:** `maritime deploy my-wine-agent --source github --repo … --branch main --wait`. A "build result unconfirmed" error is a platform glitch, so just retry.
-
-### Option B: any other Docker host (Render, Fly.io, Railway, a VM)
-
-1. Deploy the `Dockerfile` as a web service. The app listens on `$PORT` and answers `POST` on any path.
-2. Set these as secret environment variables:
-   - `PARLEY_API_KEY` and/or `OPENROUTER_API_KEY`
-   - `APP_SECRET`: make one with `openssl rand -hex 16`
-   - `REQUIRE_SECRET=1`: required, because a public URL means the secret is the only lock
-   - `PARLEY_CAP_USD=8`
-3. Give it a persistent disk mounted at `/data` if the host offers one; otherwise jobs are lost when the server restarts.
-4. Your **connection code** is `https://<your-service-url>|<APP_SECRET>`.
-
-## 3. Install the Sheet menu
-
-1. In your tracker: **Extensions ▸ Apps Script**. Replace `Code.gs` with this repo's `apps_script/Code.gs` and save.
-2. Reload the Sheet. A **Wine Agent** menu appears.
-3. Run **Wine Agent ▸ Set up agent tabs** and click Allow. If Google says the app isn't verified: **Advanced ▸ Go to … ▸ Allow**; it's your own script.
-4. Run **Wine Agent ▸ Connect agent** and paste the connection code from step 2.
-5. Run **Wine Agent ▸ Test connection**. You want "Connected and working. Models OK: …".
-
-If your organisation's Google settings block the script ("app blocked"), put the tabs in a Sheet on a personal or club Gmail account instead.
-
-## 4. Make it yours
-
-- **Event Facts** tab: your date, time, venue and audience size.
-- **Template** tab: your club name and pitch. `{{placeholders}}` are filled in automatically; anything shown as `[[…]]` is for the sender to complete.
-- **Senders** tab: one row per person who sends emails (name, role, program, email).
-- **Agent Leads** columns A–J are laid out to match a tracker tab with these columns: *Outreach Owner, Outreach Status, Region, Entity Name, Contact First Name, Contact Last Name, Entity Type, Relationship, Email, Notes*. If your tracker differs, change `LEAD_HEADERS` / `LEAD_KEYS` in `Code.gs` (see AGENTS.md).
-- Wording outside the Sheet: the event context the agent uses for its search prompts is `EVENT_CONTEXT` in `scout/pipeline.py`.
-
-## 5. First run
-
-On **Agent Inputs**: type `Willamette Valley`, Kind `Region`, tick **Run?**, then **Wine Agent ▸ Run now**. Leads arrive on **Agent Leads** in 5–15 minutes, and anything that went wrong shows on **Agent Log**. Share the Sheet; the **Agent Read Me** tab is your team's guide.
-
-## Keys and safety
-
-- Never paste keys into the Sheet, chat or the repo. Use `bin/set-model-key.sh` (hidden prompt) or your host's secret settings.
-- The Sheet stores its connection details in Script Properties. Anyone who can edit the Sheet can see them, so share edit access only with your team.
-- Parley spending stops at `PARLEY_CAP_USD`.
+Share the Sheet with your officers. Everything they need is on the README tab: the search prompt, then paste, then drafts, then send from their own email and update the status.

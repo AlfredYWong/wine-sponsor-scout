@@ -1,65 +1,37 @@
-# AGENTS.md: notes for coding agents (Claude Code, Codex, …) working on this repo
+# AGENTS.md: notes for coding agents (Claude Code, Codex, …)
 
-Read README.md (what it is) and SETUP.md (how a person deploys it) first. This file covers how to change it safely.
+Read README.md and SETUP.md first.
 
-## What this is
+## What this is (v2, since 2026-12-02)
 
-A sponsor-research agent for a student wine club. Input: a **Region, Varietal or Theme**. Output: **named people at wineries, US importers or distributors** with a Published or Pattern-inferred email, a cited background and a pitch hook. A Google Sheet is the UI (`apps_script/Code.gs`); a small Python server does the research (`scout/`). **It never sends email.** Keep it that way.
+A Google Sheets toolkit. **Officers do the research themselves** with their own Claude/ChatGPT using `prompts/search_prompt.md`, and paste the resulting rows into the **Leads** tab. `apps_script/Code.gs` then drafts emails, flags duplicates and tracks status. There is no server, no model API and no keys in v2.
+
+`scout/`, `bin/`, `Dockerfile` and `apps_script/legacy/` are the **retired v1** self-hosted research agent. Leave them alone unless asked; they're kept for reference and local experiments (`python -m scout.cli`).
 
 ## Hard rules
 
-1. **Never send email or add any code that can.** Drafts only.
-2. **Never handle secrets.** Don't ask the user to paste keys into chat; don't write keys to files, commits, logs or command lines you echo. The user types keys into `bin/set-model-key.sh` / `bin/admin-setup.sh` (hidden prompts) or the host's secret settings. If a key gets exposed, tell the user to rotate it.
-3. **Precision over volume** (product decision): every fact cites a fetched page; a contact's name must appear on the cited page; an organisation's domain must appear in real search results; leads need a named person plus a `Published` or `Pattern-inferred` email; associations, publications and retailers are never leads; nothing already in the tracker is returned. Don't loosen these without the user's OK.
-4. **No LinkedIn, no SMTP mailbox probing.** `web.py` blocks social sites; `emails.py` only checks MX records.
-5. **The Sheet script only writes to its own tabs** (`AGENT_TABS`). Never edit the team's TRACKER or other tabs from code.
-6. **Tests must not depend on the network or the real clock.**
+1. **Never send email** or add code that can. Drafts only.
+2. **Only write to the agent's own tabs** (README, Leads, Archive). Read TRACKER for duplicates; never write to it or any other team tab.
+3. **Keep the paste contract:** the prompt's 16 output columns must equal `PASTE_HEADERS`, and `PASTE_HEADERS[0..9]` must equal TRACKER's A–J. If you change one, change the prompt in **both** `prompts/search_prompt.md` and `SEARCH_PROMPT` in `Code.gs`. The harness checks they're identical.
+4. **The prompt forbids invented people, emails or facts** and requires source URLs. Don't weaken that.
+5. **No personal data** in the repo (names, emails, sheet IDs). Defaults use `[[placeholders]]`.
+6. **Tests:** `node tests/js/harness.js` must pass (no network, no clock dependence beyond "today").
 
-## Layout
+## How Code.gs works
 
-```
-scout/server.py    POST any path, body {"message": "<json command>"} → {"response": "<json>"}
-                   commands: ping {check}, run {job}, results {job_id, lead_cursor, log_cursor}
-                   jobs persist in $DATA_DIR/jobs/<id>.json; one worker thread; resumes after restart (epoch++)
-scout/pipeline.py  Researcher.discover → read_site → extract → resolve_emails → hook; run_input yields lead dicts
-scout/llm.py       OpenAI-compatible HTTP; role "extract" tries openrouter→parley, "write" parley→openrouter;
-                   Parley cost from x-parley-v1-cost header, capped by PARLEY_CAP_USD; content_filter falls through
-scout/web.py       ddgs search rotating free engines (datacentre IPs get refused by some); httpx fetch; link picking
-scout/emails.py    extraction, generic-inbox list, pattern inference, MX check
-scout/cli.py       local runner → CSV
-apps_script/Code.gs  menu, tabs, polling trigger (every 5 min while a job is open), draft rendering, defaults
-```
+- `onEdit(e)` (simple trigger) fires on typing and pasting in **Leads**:
+  - edits touching columns 1–16 → `draftRows_` (only rows with an Entity Name and no draft yet);
+  - edits touching *Outreach Status* → `trackStatus_`: Sent request sets Date Sent and Next Follow-up (+7 days); In conversation sets Last Reply; Confirmed or Rejected clears the follow-up.
+- `readmeContext_` parses the README tab by section markers in column A (`EVENT FACTS`, `EMAIL TEMPLATES`), skipping each header row. Facts become `{{placeholders}}`; template rows are `Version | Use for | Subject | Body`, plus `CTA` and `SIGNATURE`.
+- `render_` fills `{{…}}`. Missing person-specific values become readable `[[…]]` for the sender to fill.
+- Menu: draftNewLeads, redraftSelected, logReply, setupTabs (idempotent; also tidies the Archive), migrateFromV1 (one-time).
 
-The lead dict keys (from `pipeline.run_input`) are the contract between the agent and the Sheet. `LEAD_KEYS` in `Code.gs` maps them to columns. Change both together.
+## Deploying a change to a live Sheet
 
-## Run the tests
+Paste `Code.gs` into Extensions ▸ Apps Script and save. Saving sometimes hangs on "Saving…": reload and check the saved text before assuming it worked. Then reload the Sheet. Run **Set up / repair tabs** if headers or validations changed.
 
-```bash
-python -m unittest discover -s tests
-```
+## Gotchas
 
-```bash
-node tests/js/harness.js
-```
-
-The Node harness runs `Code.gs` against an in-memory fake of the Sheets API (only the calls the script uses). If you call a new Apps Script API, add it to the fake.
-
-## Deploying changes
-
-- **Server:** push to the branch the host builds from, then redeploy (see SETUP.md). On Maritime: `maritime deploy <agent> --source github --repo … --branch main --wait`.
-- **Sheet:** the script lives *inside* the Sheet. After changing `Code.gs`, paste it into Extensions ▸ Apps Script and save, then run **Set up agent tabs** (refreshes headers and dropdowns; keeps data). Run **Reset Template, Event Facts + Read Me** only after confirming nobody has edited those tabs, because it overwrites them.
-
-## Known gotchas
-
-- **Maritime:**
-  - it sets `PORT` (e.g. 18789); bind to `$PORT`;
-  - it polls `GET /schedules` and `GET /maritime/turns`, so answer all GETs with 200;
-  - stdout isn't in `maritime logs`, so read `/data` via `maritime exec <id> --body-json '{"command":"…"}'`, passing scripts base64-encoded;
-  - `maritime keys create --json` returns `key_prefix` *and* `raw_key`: use `data.raw_key`;
-  - only the `manage` or `deploy` scopes can call `/chat`.
-- **Google Sheets automation:** `type` into a cell only works after double-clicking it; pick dropdown values from the opened list.
-- **Model output:** may include prose or `<think>` blocks; always parse with `jsonx.last_json`. Log raw replies when parsing yields nothing.
-
-## Open issue (as of 2026-12-01)
-
-A Region run ("Willamette Valley") returned 0 organisations: the discover step's model reply parsed to nothing. `discover` now logs the raw reply's first 300 characters and uses `max_tokens=2500`; reproduce with `python -m scout.cli "Willamette Valley" --kind Region` and fix from what the log shows.
+- **Dates:** Sheets turns typed dates into Date values; `asText_` writes them back in words, and README facts are written as plain text (`@`).
+- **Google accounts:** with several accounts signed in, the in-Sheet permission prompt can fail. Authorise from the editor (Run ▸ Review permissions).
+- **Automation:** typing into a Sheets cell via browser automation works after selecting it through the Name Box; Apps Script's editor is Monaco (`window.monaco`).
