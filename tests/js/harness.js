@@ -140,7 +140,7 @@ assert(row(3)['Draft Body'].startsWith('Hi Bob,\n\nThank you again for supportin
 sheets = {
   Overview: makeSheet('Overview', [['x']]),
   Senders: makeSheet('Senders', [['Officer']]),
-  'Agent Inputs': makeSheet('Agent Inputs', [['Run?', 'What to research'], [false, 'Willamette Valley']]),
+  'Agent Inputs': makeSheet('Agent Inputs', [['Run?', 'What to research'], [false, 'Willamette Valley'], [false, ''], [false, ''], ['FALSE', '']]),
   'Agent Leads': makeSheet('Agent Leads', [['Outreach Owner', 'Outreach Status']]),
   Template: makeSheet('Template', [['Version', 'Use for', 'Subject', 'Body'], ['A', 'x', 'Custom subject {{wine_or_brand}}', 'Custom body {{personal_hook}}'], ['SIGNATURE', '', '', 'old sig']]),
   'Event Facts': makeSheet('Event Facts', [['Placeholder', 'Value', 'Note'], ['venue', 'Walker Memorial', '']]),
@@ -154,10 +154,21 @@ c.migrateFromV1();
 assert.strictEqual(J(c._.order), J(['README', 'Leads', 'Overview', 'TRACKER', 'Archive (old agent)']));
 const arch = sheets['Archive (old agent)']._data.map(r => r.join(' | ')).join('\n');
 assert(arch.includes('— Agent Inputs —') && arch.includes('Willamette Valley') && arch.includes('Invalid user key'));
+assert(!sheets['Archive (old agent)']._data.some(r => r.length && r.every(x => ['', 'FALSE', 'false', 'TRUE'].includes(String(x)))), 'checkbox-only rows must not be archived');
 const rmv = sheets.README._data;
 assert.strictEqual(rmv.find(r => r[0] === 'venue')[1], 'Walker Memorial', 'edited facts kept');
 assert.strictEqual(rmv.find(r => r[0] === 'A')[2], 'Custom subject {{wine_or_brand}}', 'edited template kept');
 assert.notStrictEqual(rmv.find(r => r[0] === 'SIGNATURE')[3], 'old sig', 'signature replaced with generic one');
 assert.strictEqual(J(Object.keys(c._.props)), J([]));
 assert.strictEqual(c._.triggers.length, 0);
+// ===== 7. repair: a messy archive from an older migration + a renamed old guide
+sheets = { README: makeSheet('README', []), TRACKER: makeSheet('TRACKER', TRACKER),
+  'Agent README': makeSheet('Agent README', [['How to use the Wine Agent'], ['old step 1']]),
+  'Archive (old agent)': makeSheet('Archive (old agent)', [['Archive title'], [''], ['— Agent Inputs —'], ['Run?', 'What'], ['FALSE', 'Willamette Valley'], ['FALSE', ''], ['FALSE', ''], ['', ''], ['— Agent Log —'], ['t', 'e9e', 'error', 'x']]) };
+c = load(sheets);
+c.setupTabs();
+assert(!sheets['Agent README'], 'old guide retired');
+const a7 = sheets['Archive (old agent)']._data.map(r => r.join('|'));
+assert.strictEqual(a7.filter(l => /^FALSE\|*$/.test(l)).length, 0);
+assert(a7.some(l => l.startsWith('FALSE|Willamette Valley')) && a7.some(l => l.includes('old step 1')) && a7.some(l => l.includes('— Agent Log —')));
 console.log('apps script v2 harness: all checks passed');

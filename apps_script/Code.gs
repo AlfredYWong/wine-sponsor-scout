@@ -222,8 +222,35 @@ function appendLog_(sh, r, text) {
 
 // ---------------------------------------------------------------- setup + migration
 
+// A row with nothing but empty cells and unticked/ticked checkboxes.
+function junkRow_(r) {
+  return r.every(function (x) { var v = String(x).trim(); return v === '' || v === 'FALSE' || v === 'TRUE' || v === 'false' || v === 'true'; });
+}
+
+// Repairs after a migration: drop checkbox-only rows from the Archive, and retire a renamed copy of the old agent guide.
+function tidyArchive_(ss) {
+  var ar = ss.getSheetByName(TAB.archive);
+  if (!ar || ar.getLastRow() < 1) return;
+  var old = ss.getSheetByName('Agent README') || ss.getSheetByName('Agent Read Me');
+  var rows = ar.getDataRange().getValues().map(function (r) { return r.map(String); });
+  var kept = rows.filter(function (r, i) { return i === 0 || !junkRow_(r); });
+  var changed = kept.length !== rows.length;
+  if (old && String(old.getRange(1, 1).getValue()).indexOf('How to use the Wine Agent') === 0) {
+    changed = true;
+    kept.push(['']); kept.push(['— ' + old.getName() + ' (old agent guide) —']);
+    old.getDataRange().getValues().forEach(function (r) { if (!junkRow_(r)) kept.push(r.map(String)); });
+    ss.deleteSheet(old);
+  }
+  if (!changed) return;
+  var w = Math.max.apply(null, kept.map(function (r) { return r.length; }));
+  kept = kept.map(function (r) { while (r.length < w) r.push(''); return r; });
+  ar.clear();
+  ar.getRange(1, 1, kept.length, w).setValues(kept);
+}
+
 function setupTabs() {
   var ss = ss_();
+  tidyArchive_(ss);
   var rm = ss.getSheetByName(TAB.readme);
   if (!rm) { rm = ss.insertSheet(TAB.readme, 0); writeReadme_(rm, DEFAULT_FACTS, DEFAULT_TEMPLATES); }
   var leads = ss.getSheetByName(TAB.leads) || ss.insertSheet(TAB.leads, 1);
@@ -282,7 +309,7 @@ function migrateFromV1() {
     if (!sh || sh.getLastRow() < 1) return;
     out.push(['']); out.push(['— ' + n + ' —']);
     sh.getDataRange().getDisplayValues().forEach(function (r) {
-      if (r.join('').trim()) out.push(r.map(String));
+      if (!junkRow_(r)) out.push(r.map(String));
     });
   });
   var w = Math.max.apply(null, out.map(function (r) { return r.length; }));
@@ -290,7 +317,7 @@ function migrateFromV1() {
   ar.getRange(1, 1, out.length, w).setValues(out);
   ar.getRange(1, 1).setFontWeight('bold');
 
-  ['Senders', 'Template', 'Event Facts', 'Agent Read Me', 'Agent Inputs', 'Agent Log', 'Agent Leads'].forEach(function (n) {
+  ['Senders', 'Template', 'Event Facts', 'Agent Read Me', 'Agent README', 'Agent Inputs', 'Agent Log', 'Agent Leads'].forEach(function (n) {
     var sh = ss.getSheetByName(n); if (sh) ss.deleteSheet(sh);
   });
   var rm = ss.getSheetByName(TAB.readme);
