@@ -47,5 +47,30 @@ class Misc(unittest.TestCase):
         self.assertFalse(blocked("https://halterranch.com"))
 
 
+class SearchRelevance(unittest.TestCase):
+    def test_terms(self):
+        from scout.web import query_terms
+        self.assertEqual(query_terms("Willamette Valley wine distributor Massachusetts"), ["willamette", "valley"])
+        self.assertEqual(query_terms("wine distributor Boston"), ["wine", "distributor", "boston"])
+
+    def test_junk_engine_skipped(self):
+        import sys, types
+        from unittest import mock
+        junk = [{"title": "Nutrición", "href": "https://es.wikipedia.org/wiki/N", "body": "alimentos"}] * 7
+        good = [{"title": "Domaine Drouhin Oregon", "href": "https://www.domainedrouhin.com/", "body": "Willamette Valley Pinot"},
+                {"title": "Willamette Valley Wineries", "href": "https://willamettewines.com/", "body": "member wineries"},
+                {"title": "Unrelated", "href": "https://x.example/", "body": "nothing"}]
+        calls = []
+        class FakeDDGS:
+            def __init__(self, timeout=10): pass
+            def text(self, q, max_results=8, backend=""):
+                calls.append(backend)
+                return junk if backend == "duckduckgo" else good
+        with mock.patch.dict(sys.modules, {"ddgs": types.SimpleNamespace(DDGS=FakeDDGS)}):
+            out = Web().search("Willamette Valley wineries")
+        self.assertEqual(calls[:2], ["duckduckgo", "brave"])           # junk engine rejected, next tried
+        self.assertEqual([r["url"] for r in out], ["https://www.domainedrouhin.com/", "https://willamettewines.com/"])
+
+
 if __name__ == "__main__":
     unittest.main()

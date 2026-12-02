@@ -9,6 +9,29 @@ PAGE_HINTS = re.compile(r"team|about|staff|people|leadership|contact|trade|press
                         r"sales|distribut|import|partners|portfolio|careers|management", re.I)
 
 
+GENERIC_WORDS = {"wine", "wines", "winery", "wineries", "producer", "producers", "estate", "estates", "importer",
+                 "importers", "distributor", "distributors", "massachusetts", "england", "boston", "association",
+                 "member", "members", "best", "official", "promotion", "board", "wholesale", "portfolio", "usa",
+                 "the", "and", "for", "with", "site", "team", "staff", "contact", "trade"}
+
+
+def query_terms(query):
+    """Distinctive words of a query (e.g. 'Willamette Valley wineries' -> willamette, valley)."""
+    words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) >= 3 and not w.startswith("site")]
+    distinctive = [w for w in words if w not in GENERIC_WORDS]
+    return distinctive or words
+
+
+def relevant(query, rows):
+    terms = query_terms(query)
+    if not terms:
+        return rows
+    def hit(r):
+        hay = (r.get("title", "") + " " + r.get("snippet", "") + " " + r.get("url", "")).lower()
+        return any(t in hay for t in terms)
+    return [r for r in rows if hit(r)]
+
+
 def blocked(url):
     host = urlparse(url).netloc.lower()
     return any(host == b or host.endswith("." + b) for b in BLOCKED_HOSTS)
@@ -24,10 +47,15 @@ class Web:
     AD_HOSTS = ("bing.com/aclick", "duckduckgo.com/y.js", "googleadservices", "doubleclick", "/aclk?")
 
     def search(self, query, n=8):
-        """Try free engines in turn until one answers; data-centre IPs are often refused by some."""
+        """Try free engines in turn and keep the first answer that is actually about the query.
+
+        From cloud servers some engines return unrelated filler (trending news, other languages) instead of
+        refusing, so an engine's results are accepted only if most of them mention the query's distinctive words.
+        """
         if self._search:
             return self._search(query, n)
         from ddgs import DDGS
+        best = []
         for backend in self.BACKENDS:
             try:
                 rows = DDGS(timeout=10).text(query, max_results=n, backend=backend) or []
@@ -36,9 +64,12 @@ class Web:
             out = [{"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")}
                    for r in rows if r.get("href") and not blocked(r["href"])
                    and not any(a in r["href"] for a in self.AD_HOSTS)]
-            if out:
-                return out
-        return []
+            good = relevant(query, out)
+            if out and len(good) >= max(2, 0.4 * len(out)):
+                return good
+            if len(good) > len(best):
+                best = good
+        return best
 
     def fetch(self, url):
         """Return (final_url, html, text) or None. Text is the readable page body."""
